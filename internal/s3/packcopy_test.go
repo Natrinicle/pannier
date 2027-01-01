@@ -49,11 +49,39 @@ func TestCopyMissingPutsOnlyAbsentNeverDeletes(t *testing.T) {
 	}
 }
 
+func TestFileStoreGetRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	dst := NewFileStore(t.TempDir())
+	if err := dst.Put(ctx, "catalog/x.json", strings.NewReader("hi"), 2); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := dst.Get(ctx, "catalog/x.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "hi" {
+		t.Fatalf("got %q", b)
+	}
+	_, err = dst.Get(ctx, "missing")
+	if !os.IsNotExist(err) {
+		t.Fatalf("missing Get: %v", err)
+	}
+}
+
 func TestFileStoreRejectsDotDot(t *testing.T) {
 	dst := NewFileStore(t.TempDir())
 	err := dst.Put(context.Background(), "../escape", strings.NewReader("x"), 1)
 	if err == nil {
 		t.Fatal("expected path-traversal reject")
+	}
+	_, err = dst.Get(context.Background(), "../escape")
+	if err == nil {
+		t.Fatal("expected Get path-traversal reject")
 	}
 }
 

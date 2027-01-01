@@ -9,12 +9,13 @@ import (
 	"strings"
 )
 
-// ObjectStore is the ingest-side object API: list and put. There is no
-// Head and no Delete. Membership is decided from List alone so a
-// write-only Object-Lock prefix never needs GetObject/HeadObject.
+// ObjectStore is the ingest-side object API: list, put, and get. There
+// is no Head and no Delete. CopyMissing still decides membership from
+// List alone. Get is for catalog JSON and Locked Packs copy-back.
 type ObjectStore interface {
 	List(ctx context.Context, prefix string) ([]string, error)
 	Put(ctx context.Context, key string, r io.Reader, size int64) error
+	Get(ctx context.Context, key string) (io.ReadCloser, error)
 }
 
 type Object struct {
@@ -148,6 +149,14 @@ func (f *FileStore) Put(_ context.Context, key string, r io.Reader, size int64) 
 		return fmt.Errorf("put %s: wrote %d, expected %d", key, n, size)
 	}
 	return os.Rename(tmp, clean)
+}
+
+func (f *FileStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	clean, err := safeJoin(f.Root, key)
+	if err != nil {
+		return nil, err
+	}
+	return os.Open(clean)
 }
 
 func safeJoin(root, key string) (string, error) {
