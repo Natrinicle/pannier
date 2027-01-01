@@ -2,10 +2,16 @@ package pipeline
 
 import (
 	"context"
+	"errors"
+	"io"
+	"os"
+	"strings"
 	"testing"
 
+	cat "pannier.dev/internal/catalog"
 	"pannier.dev/internal/config"
 	"pannier.dev/internal/engine"
+	objs "pannier.dev/internal/s3"
 )
 
 func TestBackupFakeCell(t *testing.T) {
@@ -50,7 +56,7 @@ func TestBackupRefusesStewardOnCell(t *testing.T) {
 	}
 }
 
-func TestBackupAllHouseAndTenantSeparateRepos(t *testing.T) {
+func TestBackupAllHouseOnly(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
 	dir := t.TempDir()
 	fake := engine.NewFake()
@@ -66,7 +72,6 @@ func TestBackupAllHouseAndTenantSeparateRepos(t *testing.T) {
 				Name:      "acme",
 				LocalRepo: config.LocalRepo{Path: dir + "/acme"},
 				Selection: config.Selection{K8s: true, Namespaces: []string{"acme"}},
-				Dumps:     []config.Dump{{Name: "acmedb", Command: []string{"true"}}},
 			}},
 		},
 		Eng: fake,
@@ -75,17 +80,10 @@ func TestBackupAllHouseAndTenantSeparateRepos(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 2 {
-		t.Fatalf("want house+tenant got %d", len(results))
-	}
-	if results[0].Satchel != "house" || results[1].Satchel != "acme" {
-		t.Fatalf("%q %q", results[0].Satchel, results[1].Satchel)
+	if len(results) != 1 || results[0].Satchel != "house" {
+		t.Fatalf("want one house bag, got %+v", results)
 	}
 	house, err := fake.List(context.Background(), engine.Repo{Path: dir + "/house"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	acme, err := fake.List(context.Background(), engine.Repo{Path: dir + "/acme"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,27 +92,16 @@ func TestBackupAllHouseAndTenantSeparateRepos(t *testing.T) {
 		if s.Tags["entry"] == "docker:web" {
 			houseHasWeb = true
 		}
-		if s.Tags["entry"] == "acmedb" {
-			t.Fatal("customer dump must not land in the shared engine")
-		}
 	}
 	if !houseHasWeb {
 		t.Fatalf("house snaps %+v", house)
 	}
-	acmeHasDump := false
-	for _, s := range acme {
-		if s.Tags["entry"] == "acmedb" {
-			acmeHasDump = true
-		}
-		if s.Tags["entry"] == "docker:web" {
-			t.Fatal("house container must not land in the tenant directory")
-		}
-		if s.Tags["lane"] == "k8s.etcd" {
-			t.Fatal("tenant must not snapshot etcd")
-		}
+	acme, err := fake.List(context.Background(), engine.Repo{Path: dir + "/acme"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !acmeHasDump {
-		t.Fatalf("acme snaps %+v", acme)
+	if len(acme) != 0 {
+		t.Fatalf("retired tenant dir must stay empty: %+v", acme)
 	}
 }
 
@@ -149,4 +136,132 @@ func TestBackupNamedContainerAndDump(t *testing.T) {
 	if !by["docker:web"].Restorable || by["docker:web"].SnapshotID == "" {
 		t.Fatalf("container %+v contents=%+v", by["docker:web"], res.Contents)
 	}
+}
+
+func TestBackupPutsCatalogAfterOffside(t *testing.T) {
+	dir := t.TempDir()
+	off := t.TempDir()
+	old := []Bag{{ID: "bag-old", Contents: []Item{}}}
+	if err := SaveBags(dir, old); err != nil {
+		t.Fatal(err)
+	}
+	p := Pipeline{
+		Cfg: config.File{
+			Engine:      engine.FakeKind,
+			DataDir:     dir,
+			SelfInclude: true,
+			Schedule:    config.Schedule{Backup: "0 2 * * *"},
+			Retention:   config.Retention{KeepLast: 1},
+			Remotes: []config.Remote{{
+				Name:       "off",
+				Endpoint:   "file://" + off,
+				Bucket:     "bag",
+				Prefix:     "cell",
+				ObjectLock: true,
+				IngestCreds: &config.Creds{
+					AccessKey: "SECRETVALUE",
+					SecretKey: "s",
+				},
+			}},
+		},
+		Eng: engine.NewFake(),
+	}
+	res, err := p.Backup(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := objs.Open("file://"+off, "bag", "cell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := st.List(context.Background(), "catalog/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cellKey, bagsKey string
+	for _, k := range keys {
+		if strings.HasSuffix(k, "-cell.json") {
+			cellKey = k
+		}
+		if strings.HasSuffix(k, "-bags.json") {
+			bagsKey = k
+		}
+	}
+	if cellKey == "" || bagsKey == "" {
+		t.Fatalf("catalog keys %v", keys)
+	}
+	rc, err := st.Get(context.Background(), cellKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cellBody, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cellBody), `"0 2 * * *"`) {
+		t.Fatalf("schedule missing: %s", cellBody)
+	}
+	if strings.Contains(string(cellBody), "SECRETVALUE") {
+		t.Fatal("inline secret leaked into catalog")
+	}
+	rc, err = st.Get(context.Background(), bagsKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bagsBody, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := cat.DecodeBags(bagsBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idx.Bags) != 2 {
+		t.Fatalf("want 2 bags, got %+v", idx.Bags)
+	}
+	if idx.Bags[0].ID != res.ID || idx.Bags[1].ID != "bag-old" {
+		t.Fatalf("order %+v want %s then bag-old", idx.Bags, res.ID)
+	}
+	if len(idx.Bags[0].Contents) == 0 || idx.Bags[0].Contents[0].Kind != "pannier.self" {
+		t.Fatalf("contents %+v", idx.Bags[0].Contents)
+	}
+}
+
+func TestBackupCatalogPutFailureFailsRun(t *testing.T) {
+	dir := t.TempDir()
+	p := Pipeline{
+		Cfg: config.File{
+			Engine:      engine.FakeKind,
+			DataDir:     dir,
+			SelfInclude: true,
+			Retention:   config.Retention{KeepLast: 1},
+			Remotes: []config.Remote{{
+				Name:        "off",
+				Endpoint:    "file://" + t.TempDir(),
+				Bucket:      "bag",
+				ObjectLock:  true,
+				IngestCreds: &config.Creds{AccessKey: "a", SecretKey: "b"},
+			}},
+		},
+		Eng: engine.NewFake(),
+		OpenStore: func(config.Remote) (objs.ObjectStore, error) {
+			return denyStore{}, nil
+		},
+	}
+	_, err := p.Backup(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("want denied, got %v", err)
+	}
+}
+
+type denyStore struct{}
+
+func (denyStore) List(context.Context, string) ([]string, error) { return nil, nil }
+func (denyStore) Put(context.Context, string, io.Reader, int64) error {
+	return errors.New("denied")
+}
+func (denyStore) Get(context.Context, string) (io.ReadCloser, error) {
+	return nil, os.ErrNotExist
 }

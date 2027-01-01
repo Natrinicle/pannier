@@ -60,3 +60,21 @@ So:
 
 Write-only Object-Lock is a bag of unique packs. It is not a repo you
 can `kopia repository connect` and prune from the cell.
+
+## Catalog
+
+Catalog objects are append-only timestamped JSON under relative keys
+`catalog/` (the remote `Prefix` is already applied by the object store).
+Ingest IAM is ListBucket + PutObject + GetObject, so a replacement cell
+can List `catalog/` and Get the newest `*-cell.json` and `*-bags.json`.
+Schedules live on the cell object. The engine repository password is not
+in the bucket; paste it from the vault at `--setup`. Pack-copy ignores
+keys whose relative path starts with `catalog/`. Object Lock forbids
+overwrite: a second Put in the same second uses a `-2` suffix.
+
+## Split-unlock (future)
+
+When split-unlock is added, the kit must carry the engine repository
+password **and** LUKS boot keys for at least some servers. Do not put
+LUKS material in S3. Do not ship a Kopia password only. DualKeyWell is
+not this change.

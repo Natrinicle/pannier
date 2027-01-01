@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,8 +10,10 @@ import (
 	"syscall"
 	"time"
 
+	"pannier.dev/internal/catalog"
 	"pannier.dev/internal/config"
 	"pannier.dev/internal/engine"
+	"pannier.dev/internal/s3"
 	"pannier.dev/internal/source"
 )
 
@@ -22,6 +25,14 @@ type Pipeline struct {
 	Logf    Logf
 	runID   string
 	satchel string
+	// LookPath, RunCmd, and Exists are test hooks. Production leaves
+	// them nil (exec.LookPath, ExecRunner, os.Stat). Capture must not
+	// talk to etcd when kubeadm TLS files are missing.
+	LookPath func(file string) (string, error)
+	RunCmd   func(ctx context.Context, env []string, argv []string) ([]byte, error)
+	Exists   func(path string) bool
+	// OpenStore is a test hook. Production leaves it nil (ObjectDest + s3.OpenWith).
+	OpenStore func(config.Remote) (s3.ObjectStore, error)
 }
 
 type Result struct {
@@ -75,53 +86,22 @@ func (p *Pipeline) Backup(ctx context.Context) (Result, error) {
 	return p.backupLocked(ctx, p.satchelName())
 }
 
-// BackupAll runs the shared house engine first, then each tenant
-// satchel into its own repository. One lock. A tenant failure does
-// not throw away a house bag that already finished.
+// BackupAll runs the house bag. One lock. The name stays so systemd
+// timers and POST /v1/backup keep calling it.
 func (p *Pipeline) BackupAll(ctx context.Context) ([]Result, error) {
-	unlock, err := lockDir(p.dataDir())
+	res, err := p.Backup(ctx)
 	if err != nil {
+		if res.ID != "" {
+			return []Result{res}, err
+		}
 		return nil, err
 	}
-	defer unlock()
-	if p.Logf == nil {
-		p.Logf = func(string, ...any) {}
-	}
-	var all []Result
-	var firstErr error
-	for _, s := range p.Cfg.AllSatchels() {
-		if err := s.Validate(); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			p.log("satchel %s skipped: %v", s.Name, err)
-			continue
-		}
-		sub := *p
-		sub.Cfg = s.Apply(p.Cfg)
-		sub.satchel = s.Name
-		res, err := sub.backupLocked(ctx, s.Name)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("satchel %s: %w", s.Name, err)
-			}
-			p.log("satchel %s: %v", s.Name, err)
-			continue
-		}
-		all = append(all, res)
-	}
-	if len(all) == 0 && firstErr != nil {
-		return all, firstErr
-	}
-	return all, firstErr
+	return []Result{res}, nil
 }
 
 func (p *Pipeline) satchelName() string {
 	if p.satchel != "" {
 		return p.satchel
-	}
-	if p.Cfg.Role == config.RoleTenant {
-		return "tenant"
 	}
 	return config.HouseName
 }
@@ -272,6 +252,13 @@ func (p *Pipeline) backupLocked(ctx context.Context, satchel string) (Result, er
 	}
 
 	res.Contents = AttachSnapshots(CatalogWith(p.Cfg, parcels), res.Snapshots)
+	sites := 1
+	if len(p.Cfg.Remotes) > 0 {
+		sites = 2
+	}
+	if err := p.publishCatalog(ctx, []Bag{res.Bag(p.Cfg.Engine, sites)}); err != nil {
+		return res, err
+	}
 	return res, nil
 }
 
@@ -439,4 +426,59 @@ func Stamp(dir, name string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, name), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+}
+
+func (p *Pipeline) publishCatalog(ctx context.Context, bags []Bag) error {
+	if len(p.Cfg.Remotes) == 0 {
+		return nil
+	}
+	prior := LoadBags(p.dataDir())
+	merged := append(append([]Bag{}, bags...), prior...)
+	if len(merged) > 50 {
+		merged = merged[:50]
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return fmt.Errorf("catalog bags: %w", err)
+	}
+	var catBags []catalog.Bag
+	if err := json.Unmarshal(raw, &catBags); err != nil {
+		return fmt.Errorf("catalog bags: %w", err)
+	}
+	now := time.Now().UTC()
+	st, err := p.openStore(p.Cfg.Remotes[0])
+	if err != nil {
+		return fmt.Errorf("catalog store: %w", err)
+	}
+	if _, err := catalog.PutCell(ctx, st, catalog.BuildCell(p.Cfg, now)); err != nil {
+		return err
+	}
+	if _, err := catalog.PutBags(ctx, st, catalog.BuildBags(catBags, now)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (p *Pipeline) openStore(rem config.Remote) (s3.ObjectStore, error) {
+	if p.OpenStore != nil {
+		return p.OpenStore(rem)
+	}
+	return OpenStore(rem)
+}
+
+// OpenStore opens remotes[0]-style dests. Tests inject Pipeline.OpenStore.
+func OpenStore(rem config.Remote) (s3.ObjectStore, error) {
+	dest, err := rem.ObjectDest()
+	if err != nil {
+		return nil, err
+	}
+	return s3.OpenWith(s3.Options{
+		Endpoint:   dest.Endpoint,
+		Bucket:     dest.Bucket,
+		Prefix:     dest.Prefix,
+		Region:     dest.Region,
+		AccessKey:  dest.AccessKey,
+		SecretKey:  dest.SecretKey,
+		DisableTLS: dest.DisableTLS,
+	})
 }

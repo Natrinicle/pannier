@@ -404,10 +404,13 @@
       }
     }
     const target = document.getElementById("restore-target").value;
+    let dumpMode = "new";
+    const dumpRadio = document.querySelector("#dump-mode input[name=\"dump-mode\"]:checked");
+    if (dumpRadio) dumpMode = dumpRadio.value;
     try {
       const out = await api("/v1/restore", {
         method: "POST",
-        body: JSON.stringify({ bagId: openBag.id, items: items, target: target })
+        body: JSON.stringify({ bagId: openBag.id, items: items, target: target, "dumpMode": dumpMode })
       });
       const restored = (out.restored || []).join(", ") || "none";
       const skipped = (out.skipped || []).join("; ");

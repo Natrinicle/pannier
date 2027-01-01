@@ -9,6 +9,7 @@
 - k8s control-plane *capture plan* as data; restore of etcd is a sourced sequence inside the bag detail, not a live-data-dir button
 - Backups lists bags (one run each). Open a bag to see parcels and restore selected items beside the live tree
 - House shared engine plus optional tenant satchels (separate engine directory + remotes). House still bags whole cluster or any mix of namespaces/containers. Tenant copies never include etcd. Host paths are this node only.
+- GET-able catalog under `catalog/` plus `pannierd --setup` restore-only (ingest keys, then vault engine password; empty catalog fails closed)
 - Loopback HTTP, generated password, live PATCH, no Save button
 - Compose bind volume, systemd timers, deny-egress NetworkPolicy for start-test
 

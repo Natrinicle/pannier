@@ -57,7 +57,7 @@ func OpenWith(opt Options) (ObjectStore, error) {
 		region:    region,
 		accessKey: opt.AccessKey,
 		secretKey: opt.SecretKey,
-		client:    &http.Client{Timeout: 60 * time.Second},
+		client:    &http.Client{},
 	}, nil
 }
 
@@ -134,6 +134,37 @@ func (h *HTTPStore) List(ctx context.Context, prefix string) ([]string, error) {
 		token = res.NextContinuationToken
 	}
 	return keys, nil
+}
+
+func (h *HTTPStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if key == "" || strings.Contains(key, "..") {
+		return nil, fmt.Errorf("refusing object key %q", key)
+	}
+	full := h.prefix + strings.TrimPrefix(key, "/")
+	path := "/" + h.bucket + "/" + full
+	u := *h.base
+	u.Path = path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.sign(req, emptyPayloadHash); err != nil {
+		return nil, err
+	}
+	res, err := h.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode/100 != 2 {
+		defer res.Body.Close()
+		out, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 400 {
+			msg = msg[:400]
+		}
+		return nil, fmt.Errorf("s3 GET %s: HTTP %d %s", path, res.StatusCode, msg)
+	}
+	return res.Body, nil
 }
 
 func (h *HTTPStore) Put(ctx context.Context, key string, r io.Reader, size int64) error {

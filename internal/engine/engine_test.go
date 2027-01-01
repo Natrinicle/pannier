@@ -272,6 +272,66 @@ func TestRedactArgv(t *testing.T) {
 	}
 }
 
+func TestKopiaConnectFilesystemNeverCreates(t *testing.T) {
+	pw := writePass(t)
+	rec := &recRunner{}
+	k := KopiaEngine{R: rec}
+	if err := k.ConnectFilesystem(context.Background(), Repo{
+		Kind: Kopia, Path: "/copied", PasswordFile: pw, Binary: "kopia",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := rec.joined()
+	if strings.Contains(got, "repository create") {
+		t.Fatalf("copied packs must not create, argv=%q", got)
+	}
+	if !strings.Contains(got, "repository connect filesystem") || !strings.Contains(got, "/copied") {
+		t.Fatalf("want connect filesystem, argv=%q", got)
+	}
+}
+
+func TestKopiaConnectS3UsesEnvNotArgv(t *testing.T) {
+	pw := writePass(t)
+	rec := &recRunner{}
+	k := KopiaEngine{R: rec}
+	err := k.ConnectS3(context.Background(), Repo{
+		Kind: Kopia, Path: "/repo", PasswordFile: pw, Binary: "kopia",
+	}, ObjectDest{
+		Endpoint:  "minio:9000",
+		Bucket:    "bag",
+		Prefix:    "cell/",
+		Region:    "us-east-1",
+		LiveRepo:  true,
+		AccessKey: "AKIAEXAMPLE",
+		SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rec.joined()
+	if !strings.Contains(got, "repository connect s3") {
+		t.Fatalf("live repo should connect s3, argv=%q", got)
+	}
+	if strings.Contains(got, "repository create") {
+		t.Fatalf("must not create, argv=%q", got)
+	}
+	if strings.Contains(got, "wJalrXUtnFEMI") || strings.Contains(got, "--secret-access-key") || strings.Contains(got, "--access-key") {
+		t.Fatalf("ingest keys must not be on argv: %q", got)
+	}
+	found := false
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for _, env := range rec.envs {
+		joined := strings.Join(env, " ")
+		if strings.Contains(joined, "AWS_ACCESS_KEY_ID=AKIAEXAMPLE") && strings.Contains(joined, "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected AWS_* env, got %#v", rec.envs)
+	}
+}
+
 func TestKopiaCheckFull(t *testing.T) {
 	pw := writePass(t)
 	rec := &recRunner{}

@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"pannier.dev/internal/config"
 	"pannier.dev/internal/engine"
 	"pannier.dev/internal/pipeline"
 	"pannier.dev/internal/server"
+	"pannier.dev/internal/setup"
 	"pannier.dev/web"
 )
 
@@ -22,6 +24,7 @@ func main() {
 	cfgPath := flag.String("config", "", "YAML config path")
 	dataDir := flag.String("data", "", "state directory (default $HOME/.var/pannier)")
 	run := flag.String("run", "", "oneshot job: backup or packcopy, then exit (no HTTP, no token on argv)")
+	doSetup := flag.Bool("setup", false, "restore-only first run from a catalog-aware bag")
 	flag.Parse()
 
 	dir := *dataDir
@@ -40,17 +43,30 @@ func main() {
 	if path == "" {
 		path = filepath.Join(dir, "pannier.yaml")
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		if !os.IsNotExist(err) {
+	var cfg config.File
+	if *doSetup {
+		restored, serve, err := runSetup(dir)
+		if err != nil {
 			log.Fatal(err)
 		}
-		cfg = config.Default()
-		cfg.DataDir = dir
-		if err := config.Write(path, cfg); err != nil {
-			log.Fatal(err)
+		if !serve {
+			return
 		}
-		log.Printf("wrote default config %s (engine=%s)", path, cfg.Engine)
+		cfg = restored
+	} else {
+		var err error
+		cfg, err = config.Load(path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				log.Fatal(err)
+			}
+			cfg = config.Default()
+			cfg.DataDir = dir
+			if err := config.Write(path, cfg); err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("wrote default config %s (engine=%s)", path, cfg.Engine)
+		}
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = dir
@@ -96,7 +112,7 @@ func main() {
 		Password: pw,
 		Eng:      eng,
 		Web:      web.FS,
-		Bags:     server.LoadBags(dir),
+		Bags:     pipeline.LoadBags(dir),
 	}
 	hs := &http.Server{
 		Addr:              cfg.Listen,
@@ -107,25 +123,87 @@ func main() {
 	log.Fatal(hs.ListenAndServe())
 }
 
+func runSetup(dir string) (config.File, bool, error) {
+	a, err := setup.Prompt(setup.Deps{Stdin: os.Stdin, Stdout: os.Stdout})
+	if err != nil {
+		return config.File{}, false, err
+	}
+	a.DataDir = dir
+	cfg, err := setup.Run(context.Background(), &a, setup.Deps{Stdin: os.Stdin, Stdout: os.Stdout})
+	if err != nil {
+		return config.File{}, false, err
+	}
+	bags := pipeline.LoadBags(dir)
+	fmt.Fprintf(os.Stdout, "restored %d bags\n", len(bags))
+	kinds := map[string]int{}
+	for _, b := range bags {
+		for _, it := range b.Contents {
+			kinds[it.Kind]++
+		}
+	}
+	for k, n := range kinds {
+		fmt.Fprintf(os.Stdout, "  %s: %d\n", k, n)
+	}
+	if a.Surface != "web" {
+		bagID, items, dumpMode, err := setup.PromptRestore(os.Stdin, os.Stdout, bags)
+		if err != nil {
+			return cfg, false, err
+		}
+		if bagID != "" {
+			eng, err := engine.New(cfg.Engine, engine.ExecRunner{})
+			if err != nil {
+				return cfg, false, err
+			}
+			var bag pipeline.Bag
+			for _, b := range bags {
+				if b.ID == bagID {
+					bag = b
+					break
+				}
+			}
+			out, err := server.RestoreBag(context.Background(), bag, server.RestoreReq{
+				BagID: bagID, Items: items, DumpMode: dumpMode,
+			}, eng, cfg.RepoFor(bag.Satchel), dir)
+			if err != nil {
+				return cfg, false, err
+			}
+			fmt.Fprintf(os.Stdout, "wrote beside %s restored %s\n", out.Target, strings.Join(out.Restored, ", "))
+		}
+		return cfg, false, nil
+	}
+	return cfg, true, nil
+}
+
 func runOneshot(kind string, cfg config.File, eng engine.Engine) error {
 	ctx := context.Background()
 	switch kind {
 	case "backup":
 		pipe := pipeline.Pipeline{Cfg: cfg, Eng: eng, Logf: log.Printf}
-		_, err := pipe.BackupAll(ctx)
-		return err
+		results, err := pipe.BackupAll(ctx)
+		if err != nil {
+			return err
+		}
+		bags := pipeline.LoadBags(cfg.DataDir)
+		for i := len(results) - 1; i >= 0; i-- {
+			sites := 1
+			if len(cfg.Remotes) > 0 {
+				sites = 2
+			}
+			bags = append([]pipeline.Bag{results[i].Bag(cfg.Engine, sites)}, bags...)
+		}
+		if len(bags) > 50 {
+			bags = bags[:50]
+		}
+		return pipeline.SaveBags(cfg.DataDir, bags)
 	case "packcopy":
-		for _, s := range cfg.AllSatchels() {
-			sub := s.Apply(cfg)
-			repo := sub.Repo()
-			for _, rem := range sub.Remotes {
-				dest, err := rem.ObjectDest()
-				if err != nil {
-					return fmt.Errorf("pack-copy %s/%s creds: %w", s.Name, rem.Name, err)
-				}
-				if _, err := eng.PackCopy(ctx, engine.PackCopyIn{Repo: repo, Dest: dest}); err != nil {
-					return fmt.Errorf("pack-copy %s/%s: %w", s.Name, rem.Name, err)
-				}
+		repo := cfg.Repo()
+		for _, rem := range cfg.Remotes {
+			dest, err := rem.ObjectDest()
+			if err != nil {
+				return fmt.Errorf("pack-copy %s creds: %w", rem.Name, err)
+			}
+			if _, err := eng.PackCopy(ctx, engine.PackCopyIn{Repo: repo, Dest: dest}); err != nil {
+				return fmt.Errorf("pack-copy %s: %w", rem.Name, err)
 			}
 		}
 		return nil
