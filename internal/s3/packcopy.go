@@ -49,6 +49,10 @@ func CopyMissing(ctx context.Context, src []Object, open func(context.Context, O
 		if key == "" {
 			key = o.RelPath
 		}
+		if strings.HasPrefix(key, "catalog/") || strings.HasPrefix(o.RelPath, "catalog/") {
+			res.Skipped++
+			continue
+		}
 		if _, ok := have[key]; ok {
 			res.Skipped++
 			continue
@@ -96,6 +100,65 @@ type FileStore struct {
 
 func NewFileStore(root string) *FileStore {
 	return &FileStore{Root: root}
+}
+
+// CopyBack copies Locked Packs from src into destDir. catalog/ keys are
+// never written. Existing dest files are skipped. A sibling .tmp is
+// removed before each Get so a failed Get can resume.
+func CopyBack(ctx context.Context, src ObjectStore, destDir string) (Result, error) {
+	if err := os.MkdirAll(destDir, 0o700); err != nil {
+		return Result{}, err
+	}
+	keys, err := src.List(ctx, "")
+	if err != nil {
+		return Result{}, err
+	}
+	var res Result
+	res.ListedSrc = len(keys)
+	for _, key := range keys {
+		if strings.HasPrefix(key, "catalog/") {
+			res.Skipped++
+			continue
+		}
+		dest, err := safeJoin(destDir, key)
+		if err != nil {
+			return res, err
+		}
+		if _, err := os.Stat(dest); err == nil {
+			res.Skipped++
+			continue
+		}
+		tmp := dest + ".tmp"
+		_ = os.Remove(tmp)
+		rc, err := src.Get(ctx, key)
+		if err != nil {
+			return res, fmt.Errorf("get %s: %w", key, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			_ = rc.Close()
+			return res, err
+		}
+		out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			_ = rc.Close()
+			return res, err
+		}
+		n, copyErr := io.Copy(out, rc)
+		closeErr := out.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return res, copyErr
+		}
+		if closeErr != nil {
+			return res, closeErr
+		}
+		if err := os.Rename(tmp, dest); err != nil {
+			return res, err
+		}
+		res.Put++
+		res.Bytes += n
+	}
+	return res, nil
 }
 
 func (f *FileStore) List(_ context.Context, prefix string) ([]string, error) {
