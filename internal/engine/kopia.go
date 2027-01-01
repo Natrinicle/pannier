@@ -41,6 +41,42 @@ func (k KopiaEngine) Init(ctx context.Context, r Repo) error {
 	return nil
 }
 
+// ConnectFilesystem attaches to an existing local repo. Never create:
+// setup copy-back already placed packs in r.Path.
+func (k KopiaEngine) ConnectFilesystem(ctx context.Context, r Repo) error {
+	base, err := kopiaBase(r)
+	if err != nil {
+		return err
+	}
+	argv := append(base, "repository", "connect", "filesystem", "--path", r.Path)
+	_, err = k.R.Run(ctx, nil, nil, argv...)
+	return err
+}
+
+// ConnectS3 attaches to a Live Engine Repo. AWS keys stay in the
+// environment, never --access-key on argv.
+func (k KopiaEngine) ConnectS3(ctx context.Context, r Repo, d ObjectDest) error {
+	base, err := kopiaBase(r)
+	if err != nil {
+		return err
+	}
+	argv := append(base, "repository", "connect", "s3",
+		"--bucket", d.Bucket,
+		"--endpoint", d.Endpoint,
+	)
+	if d.Prefix != "" {
+		argv = append(argv, "--prefix", d.Prefix)
+	}
+	if d.Region != "" {
+		argv = append(argv, "--region", d.Region)
+	}
+	if d.DisableTLS {
+		argv = append(argv, "--disable-tls")
+	}
+	_, err = k.R.Run(ctx, nil, s3Env(d), argv...)
+	return err
+}
+
 func (k KopiaEngine) Snapshot(ctx context.Context, in SnapshotIn) (Snapshot, error) {
 	base, err := kopiaBase(in.Repo)
 	if err != nil {

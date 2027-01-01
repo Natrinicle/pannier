@@ -63,6 +63,11 @@ func fakeCell(endpoint, bucket, prefix string) config.File {
 	}
 }
 
+func runT(t *testing.T, a Answers, d Deps) (config.File, error) {
+	t.Helper()
+	return Run(context.Background(), &a, d)
+}
+
 func TestSetupEmptyCatalogFailsClosed(t *testing.T) {
 	off := t.TempDir()
 	data := t.TempDir()
@@ -73,7 +78,7 @@ func TestSetupEmptyCatalogFailsClosed(t *testing.T) {
 	if err := st.Put(context.Background(), "p-demo", strings.NewReader("pack"), 4); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Run(context.Background(), testAnswers(t, off, data), Deps{})
+	_, err = runT(t, testAnswers(t, off, data), Deps{})
 	if err == nil || !strings.Contains(err.Error(), "catalog-aware") {
 		t.Fatalf("want catalog-aware, got %v", err)
 	}
@@ -98,7 +103,7 @@ func TestSetupHydratesBagsAndPassword(t *testing.T) {
 		},
 	}}
 	seedCell(t, st, cfg, bags)
-	got, err := Run(context.Background(), testAnswers(t, off, data), Deps{
+	got, err := runT(t, testAnswers(t, off, data), Deps{
 		Stdout:  io.Discard,
 		Systemd: func() bool { return false },
 	})
@@ -173,7 +178,7 @@ func TestSetupLookPathFakeSkipped(t *testing.T) {
 	}
 	seedCell(t, st, fakeCell("file://"+off, "bag", "cell"), nil)
 	var called []string
-	_, err = Run(context.Background(), testAnswers(t, off, data), Deps{
+	_, err = runT(t, testAnswers(t, off, data), Deps{
 		Stdout:  io.Discard,
 		Systemd: func() bool { return false },
 		LookPath: func(file string) (string, error) {
@@ -201,7 +206,7 @@ func TestSetupLookPathMissingKopia(t *testing.T) {
 	cfg := fakeCell("file://"+off, "bag", "cell")
 	cfg.Engine = engine.Kopia
 	seedCell(t, st, cfg, nil)
-	_, err = Run(context.Background(), testAnswers(t, off, data), Deps{
+	_, err = runT(t, testAnswers(t, off, data), Deps{
 		Stdout: io.Discard,
 		LookPath: func(string) (string, error) {
 			return "", os.ErrNotExist
@@ -222,7 +227,7 @@ func TestSetupResticLockedPacksRejected(t *testing.T) {
 	cfg := fakeCell("file://"+off, "bag", "cell")
 	cfg.Engine = engine.Restic
 	seedCell(t, st, cfg, nil)
-	_, err = Run(context.Background(), testAnswers(t, off, data), Deps{
+	_, err = runT(t, testAnswers(t, off, data), Deps{
 		Stdout: io.Discard,
 		LookPath: func(string) (string, error) {
 			return "/usr/bin/restic", nil
@@ -249,5 +254,205 @@ func TestInstallTimersNoSystemdPrintsCron(t *testing.T) {
 	low := strings.ToLower(out)
 	if !strings.Contains(low, "openrc") && !strings.Contains(low, "warning") {
 		t.Fatalf("want systemd/OpenRC warning: %s", out)
+	}
+}
+
+func TestPromptAsksKeysOnly(t *testing.T) {
+	in := strings.NewReader("https://s3.example\nbag\ncell\nak\nsk\n")
+	var buf bytes.Buffer
+	a, err := Prompt(Deps{Stdin: in, Stdout: &buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Endpoint != "https://s3.example" || a.Bucket != "bag" || a.Prefix != "cell" {
+		t.Fatalf("%+v", a)
+	}
+	if a.EnginePassword != "" || a.Surface != "" {
+		t.Fatalf("password/surface must wait until catalog is readable: %+v", a)
+	}
+	out := strings.ToLower(buf.String())
+	if strings.Contains(out, "password") || strings.Contains(out, "[1]") {
+		t.Fatalf("must not ask vault password or surface before catalog: %s", buf.String())
+	}
+}
+
+func TestSetupPrintsCatalogThenRequestsPassword(t *testing.T) {
+	off := t.TempDir()
+	data := t.TempDir()
+	st, err := s3.Open("file://"+off, "bag", "cell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedCell(t, st, fakeCell("file://"+off, "bag", "cell"), []catalog.Bag{{
+		ID: "bag-seed",
+		Contents: []catalog.Item{
+			{ID: "self", Kind: "pannier.self"},
+			{ID: "appdb", Kind: "db.dump"},
+		},
+	}})
+	a := testAnswers(t, off, data)
+	a.EnginePassword = ""
+	a.Surface = ""
+	var buf bytes.Buffer
+	got, err := runT(t, a, Deps{
+		Stdin:    strings.NewReader("vault-from-catalog\n1\n"),
+		Stdout:   &buf,
+		Systemd:  func() bool { return false },
+		LookPath: func(string) (string, error) { return "/bin/false", nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	pwIdx := strings.Index(strings.ToLower(out), "password")
+	bagIdx := strings.Index(out, "bag-seed")
+	if bagIdx < 0 {
+		bagIdx = strings.Index(out, "1 bag")
+	}
+	if bagIdx < 0 {
+		bagIdx = strings.Index(strings.ToLower(out), "bags")
+	}
+	if bagIdx < 0 || pwIdx < 0 || bagIdx > pwIdx {
+		t.Fatalf("catalog summary must print before password prompt: %s", out)
+	}
+	body, err := os.ReadFile(filepath.Join(data, "repository.password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(body)) != "vault-from-catalog" {
+		t.Fatalf("password %q", body)
+	}
+	if got.Schedule.Backup != "0 2 * * *" {
+		t.Fatalf("schedule %+v", got.Schedule)
+	}
+}
+
+func TestSetupEmptyCatalogDoesNotPromptPassword(t *testing.T) {
+	off := t.TempDir()
+	data := t.TempDir()
+	st, err := s3.Open("file://"+off, "bag", "cell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(context.Background(), "p-demo", strings.NewReader("pack"), 4); err != nil {
+		t.Fatal(err)
+	}
+	a := testAnswers(t, off, data)
+	a.EnginePassword = ""
+	var buf bytes.Buffer
+	_, err = runT(t, a, Deps{
+		Stdin:  strings.NewReader("should-not-read\n"),
+		Stdout: &buf,
+	})
+	if err == nil || !strings.Contains(err.Error(), "catalog-aware") {
+		t.Fatalf("want catalog-aware, got %v", err)
+	}
+	if strings.Contains(strings.ToLower(buf.String()), "password") {
+		t.Fatalf("empty catalog must not ask vault password: %s", buf.String())
+	}
+	if _, err := os.Stat(filepath.Join(data, "repository.password")); !os.IsNotExist(err) {
+		t.Fatal("empty catalog must not write password file")
+	}
+}
+
+func TestSetupKopiaLockedPacksConnectsLocalNotCreate(t *testing.T) {
+	off := t.TempDir()
+	data := t.TempDir()
+	st, err := s3.Open("file://"+off, "bag", "cell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := fakeCell("file://"+off, "bag", "cell")
+	cfg.Engine = engine.Kopia
+	seedCell(t, st, cfg, nil)
+	var calls []string
+	_, err = runT(t, testAnswers(t, off, data), Deps{
+		Stdout: io.Discard,
+		Systemd: func() bool { return false },
+		LookPath: func(string) (string, error) {
+			return "/usr/bin/kopia", nil
+		},
+		CopyBack: func(context.Context, s3.ObjectStore, string) (s3.Result, error) {
+			calls = append(calls, "copyback")
+			return s3.Result{}, nil
+		},
+		ConnectLocal: func(context.Context, engine.Repo) error {
+			calls = append(calls, "connect-local")
+			return nil
+		},
+		ConnectS3: func(context.Context, engine.Repo, engine.ObjectDest) error {
+			t.Fatal("locked packs must not connect s3")
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(calls, ",") != "copyback,connect-local" {
+		t.Fatalf("want copyback then connect-local, got %v", calls)
+	}
+}
+
+func TestSetupKopiaLiveRepoConnectsS3NotCopyBack(t *testing.T) {
+	off := t.TempDir()
+	data := t.TempDir()
+	st, err := s3.Open("file://"+off, "bag", "cell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := fakeCell("file://"+off, "bag", "cell")
+	cfg.Engine = engine.Kopia
+	cfg.Remotes[0].LiveRepo = true
+	cfg.Remotes[0].ObjectLock = false
+	seedCell(t, st, cfg, nil)
+	var dest engine.ObjectDest
+	_, err = runT(t, testAnswers(t, off, data), Deps{
+		Stdout: io.Discard,
+		Systemd: func() bool { return false },
+		LookPath: func(string) (string, error) {
+			return "/usr/bin/kopia", nil
+		},
+		CopyBack: func(context.Context, s3.ObjectStore, string) (s3.Result, error) {
+			t.Fatal("live repo must not copy locked packs")
+			return s3.Result{}, nil
+		},
+		ConnectLocal: func(context.Context, engine.Repo) error {
+			t.Fatal("live repo must not connect filesystem")
+			return nil
+		},
+		ConnectS3: func(_ context.Context, _ engine.Repo, d engine.ObjectDest) error {
+			dest = d
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dest.Bucket != "bag" || dest.AccessKey != "ak" {
+		t.Fatalf("s3 dest %+v", dest)
+	}
+}
+
+func TestInstallTimersSystemdOmitsUserFlag(t *testing.T) {
+	orig := systemctlRun
+	var got [][]string
+	systemctlRun = func(args ...string) error {
+		got = append(got, append([]string(nil), args...))
+		return nil
+	}
+	t.Cleanup(func() { systemctlRun = orig })
+	sched := config.Schedule{Backup: "0 2 * * *", PackCopy: "30 2 * * *", Check: "0 4 * * 0", Maint: "0 5 * * 0"}
+	if err := InstallTimers(sched, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 {
+		t.Fatal("systemd present must enable timers")
+	}
+	for _, args := range got {
+		for _, a := range args {
+			if a == "--user" {
+				t.Fatalf("packaged units are system units, got %v", args)
+			}
+		}
 	}
 }

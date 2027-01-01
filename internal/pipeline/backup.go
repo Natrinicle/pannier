@@ -155,15 +155,20 @@ func (p *Pipeline) backupLocked(ctx context.Context, satchel string) (Result, er
 	// 5 docker / lxc — one snapshot per instance. Failure is that entry.
 	res.Snapshots = append(res.Snapshots, p.snapshotInstances(ctx, repo, parcels)...)
 
-	// 6–7 k8s pvc / this-node control-plane capture. Missing
-	// etcdctl or kubeadm paths fail those rows only, not the bag.
-	if p.Cfg.Selection.IncludeControlPlane() {
+	role := p.Cfg.Role
+	if role == "" {
+		role = config.RoleHouse
+	}
+	// 6–7 k8s pvc / etcd — house cluster scope only. Tenant copies never
+	// receive the etcd keyspace.
+	if p.Cfg.Selection.IncludeControlPlane(role) {
 		if err := p.stubK8sPVC(ctx); err != nil {
 			p.log("k8s.pvc stub: %v", err)
 		}
-		snaps, errs := p.captureControlPlane(ctx, repo)
-		res.Snapshots = append(res.Snapshots, snaps...)
-		res.DumpErrs = append(res.DumpErrs, errs...)
+		if err := p.stubK8sEtcd(ctx, repo); err != nil {
+			p.log("k8s.etcd stub: %v", err)
+		}
+		_ = source.ControlPlanePlan()
 	}
 
 	// 8 filesystem — bare metal / selected host paths.
@@ -338,6 +343,13 @@ func (p *Pipeline) marker(in source.Instance) (string, error) {
 func (p *Pipeline) stubK8sPVC(ctx context.Context) error {
 	// TODO: snapshot each k8s.pvc (volume snapshot or mount + engine).
 	_ = ctx
+	return nil
+}
+
+func (p *Pipeline) stubK8sEtcd(ctx context.Context, repo engine.Repo) error {
+	// TODO: exec ControlPlanePlan steps on the control-plane node only.
+	_ = ctx
+	_ = repo
 	return nil
 }
 

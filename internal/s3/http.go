@@ -57,7 +57,7 @@ func OpenWith(opt Options) (ObjectStore, error) {
 		region:    region,
 		accessKey: opt.AccessKey,
 		secretKey: opt.SecretKey,
-		client:    &http.Client{Timeout: 60 * time.Second},
+		client:    &http.Client{},
 	}, nil
 }
 

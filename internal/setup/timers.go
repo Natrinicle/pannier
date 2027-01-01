@@ -8,6 +8,10 @@ import (
 	"pannier.dev/internal/config"
 )
 
+var systemctlRun = func(args ...string) error {
+	return exec.Command("systemctl", args...).Run()
+}
+
 func InstallTimers(sched config.Schedule, systemdPresent bool, out io.Writer) error {
 	if out == nil {
 		out = io.Discard
@@ -18,8 +22,7 @@ func InstallTimers(sched config.Schedule, systemdPresent bool, out io.Writer) er
 		return nil
 	}
 	for _, unit := range []string{"pannier-backup.timer", "pannier-packcopy.timer", "pannier-maint.timer"} {
-		cmd := exec.Command("systemctl", "--user", "enable", "--now", unit)
-		if err := cmd.Run(); err != nil {
+		if err := systemctlRun("enable", "--now", unit); err != nil {
 			printCron(sched, out)
 			fmt.Fprintf(out, "warning: could not enable %s: %v\n", unit, err)
 			return nil

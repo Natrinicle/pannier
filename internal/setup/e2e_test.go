@@ -71,7 +71,7 @@ func TestE2EFileSetupRestoreSelfAndDump(t *testing.T) {
 		Surface:        "tty",
 		DataDir:        dirB,
 	}
-	_, err = setup.Run(context.Background(), answers, setup.Deps{
+	_, err = setup.Run(context.Background(), &answers, setup.Deps{
 		Stdout:  io.Discard,
 		Systemd: func() bool { return false },
 	})
@@ -131,7 +131,7 @@ func TestE2EFileSetupRestoreSelfAndDump(t *testing.T) {
 		a := answers
 		a.Endpoint = "file://" + empty
 		a.DataDir = data
-		_, err = setup.Run(context.Background(), a, setup.Deps{})
+		_, err = setup.Run(context.Background(), &a, setup.Deps{})
 		if err == nil || !strings.Contains(err.Error(), "catalog-aware") {
 			t.Fatalf("want catalog-aware, got %v", err)
 		}
@@ -167,7 +167,7 @@ func TestE2EFileSetupRestoreSelfAndDump(t *testing.T) {
 		a := answers
 		a.Endpoint = "file://" + koff
 		a.DataDir = data
-		_, err = setup.Run(context.Background(), a, setup.Deps{
+		_, err = setup.Run(context.Background(), &a, setup.Deps{
 			Stdout: io.Discard,
 			LookPath: func(string) (string, error) {
 				return "", os.ErrNotExist

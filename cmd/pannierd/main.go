@@ -129,7 +129,7 @@ func runSetup(dir string) (config.File, bool, error) {
 		return config.File{}, false, err
 	}
 	a.DataDir = dir
-	cfg, err := setup.Run(context.Background(), a, setup.Deps{Stdin: os.Stdin, Stdout: os.Stdout})
+	cfg, err := setup.Run(context.Background(), &a, setup.Deps{Stdin: os.Stdin, Stdout: os.Stdout})
 	if err != nil {
 		return config.File{}, false, err
 	}

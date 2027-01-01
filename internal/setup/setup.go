@@ -26,15 +26,20 @@ type Answers struct {
 }
 
 type Deps struct {
-	Stdin     io.Reader
-	Stdout    io.Writer
-	LookPath  func(string) (string, error)
-	Systemd   func() bool
-	OpenStore func(s3.Options) (s3.ObjectStore, error)
-	CopyBack  func(ctx context.Context, src s3.ObjectStore, destDir string) (s3.Result, error)
+	Stdin        io.Reader
+	Stdout       io.Writer
+	LookPath     func(string) (string, error)
+	Systemd      func() bool
+	OpenStore    func(s3.Options) (s3.ObjectStore, error)
+	CopyBack     func(ctx context.Context, src s3.ObjectStore, destDir string) (s3.Result, error)
+	ConnectLocal func(ctx context.Context, r engine.Repo) error
+	ConnectS3    func(ctx context.Context, r engine.Repo, dest engine.ObjectDest) error
 }
 
-func Run(ctx context.Context, a Answers, d Deps) (config.File, error) {
+func Run(ctx context.Context, a *Answers, d Deps) (config.File, error) {
+	if a == nil {
+		return config.File{}, fmt.Errorf("setup answers required")
+	}
 	out := d.Stdout
 	if out == nil {
 		out = io.Discard
@@ -78,6 +83,12 @@ func Run(ctx context.Context, a Answers, d Deps) (config.File, error) {
 		}
 		idx, err = catalog.DecodeBags(bagsBody)
 		if err != nil {
+			return config.File{}, err
+		}
+	}
+	printCatalog(out, snap, idx)
+	if strings.TrimSpace(a.EnginePassword) == "" {
+		if err := PromptUnlock(d, a); err != nil {
 			return config.File{}, err
 		}
 	}
@@ -153,6 +164,33 @@ func Run(ctx context.Context, a Answers, d Deps) (config.File, error) {
 		if _, err := copyBack(ctx, st, cfg.LocalRepo.Path); err != nil {
 			return config.File{}, fmt.Errorf("copy-back packs: %w", err)
 		}
+		connectLocal := d.ConnectLocal
+		if connectLocal == nil {
+			connectLocal = func(ctx context.Context, r engine.Repo) error {
+				return engine.KopiaEngine{R: engine.ExecRunner{}}.ConnectFilesystem(ctx, r)
+			}
+		}
+		if err := connectLocal(ctx, cfg.Repo()); err != nil {
+			return config.File{}, fmt.Errorf("connect local repo: %w", err)
+		}
+	}
+	if eng == engine.Kopia && offside == "liveRepo" {
+		if len(cfg.Remotes) == 0 {
+			return config.File{}, fmt.Errorf("live repo missing remote")
+		}
+		connectS3 := d.ConnectS3
+		if connectS3 == nil {
+			connectS3 = func(ctx context.Context, r engine.Repo, dest engine.ObjectDest) error {
+				return engine.KopiaEngine{R: engine.ExecRunner{}}.ConnectS3(ctx, r, dest)
+			}
+		}
+		dest, err := cfg.Remotes[0].ObjectDest()
+		if err != nil {
+			return config.File{}, fmt.Errorf("live repo dest: %w", err)
+		}
+		if err := connectS3(ctx, cfg.Repo(), dest); err != nil {
+			return config.File{}, fmt.Errorf("connect s3 repo: %w", err)
+		}
 	}
 	systemd := false
 	if d.Systemd != nil {
@@ -181,6 +219,18 @@ func write0600(path, body string) error {
 		body += "\n"
 	}
 	return os.WriteFile(path, []byte(body), 0o600)
+}
+
+func printCatalog(out io.Writer, snap catalog.CellSnapshot, idx catalog.BagsIndex) {
+	fmt.Fprintf(out, "catalog: %d bags\n", len(idx.Bags))
+	for _, b := range idx.Bags {
+		fmt.Fprintf(out, "  %s\n", b.ID)
+		for _, it := range b.Contents {
+			fmt.Fprintf(out, "    %s %s\n", it.Kind, it.ID)
+		}
+	}
+	fmt.Fprintf(out, "schedule backup %s packcopy %s check %s maint %s\n",
+		snap.Schedule.Backup, snap.Schedule.PackCopy, snap.Schedule.Check, snap.Schedule.Maint)
 }
 
 func catalogBagsToPipeline(in []catalog.Bag) ([]pipeline.Bag, error) {

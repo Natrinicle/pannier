@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHTTPStoreListPutNoHeadDelete(t *testing.T) {
@@ -205,5 +206,24 @@ func TestOpenWithFileURL(t *testing.T) {
 	}
 	if err := st.Put(context.Background(), "p1", strings.NewReader("ab"), 2); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHTTPStoreClientTimeoutAllowsLargeGet(t *testing.T) {
+	st, err := OpenWith(Options{
+		Endpoint:  "http://127.0.0.1:1",
+		Bucket:    "bag",
+		AccessKey: "AKIAEXAMPLE",
+		SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs, ok := st.(*HTTPStore)
+	if !ok {
+		t.Fatalf("type %T", st)
+	}
+	if hs.client.Timeout != 0 && hs.client.Timeout < 30*time.Minute {
+		t.Fatalf("Get/CopyBack must not cap at %v; use context deadlines", hs.client.Timeout)
 	}
 }
