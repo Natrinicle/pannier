@@ -64,9 +64,14 @@ Those are `k8s.pvc` / `k8s.workload` / host-path entries.
 
 ## Capture (for the backup side)
 
-Commands live as data in `internal/source/k8s_controlplane.go`. They are
-meant to run on the control-plane node (loopback etcd, local TLS files),
-not over SSH from this package.
+Commands live as data in `internal/source/k8s_controlplane.go`. The
+pipeline execs them on this node when Control Plane is checked
+(loopback etcd, local TLS files), not over SSH from this package.
+Relative outputs (`snapshot.db`, tars) land under
+`$DATADIR/capture/<bag-id>/<kind>/` and are then snapshotted. Missing
+`etcdctl` or kubeadm paths fail that row only. Restore may write those
+files beside under `$DATADIR/restore/<bag>/etcd` — that is still not
+a live member directory.
 
 ```sh
 ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 \

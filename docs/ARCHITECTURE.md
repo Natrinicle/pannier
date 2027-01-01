@@ -41,8 +41,8 @@ list-source, list-dest, put-missing. Never Head, never delete. See
 | `lxc.instance` | One parcel per `/var/lib/lxc/<name>` |
 | `k8s.workload` | Discover stub in v0 |
 | `k8s.pvc` | Volume bytes; **not** in the etcd snapshot |
-| `k8s.etcd` | etcd keyspace via `etcdctl snapshot save` |
-| `k8s.controlplane` | `/etc/kubernetes`, kubelet, kubeadm-config |
+| `k8s.etcd` | etcd keyspace via this-node `etcdctl snapshot save` into `$DATADIR/capture/<run>/` |
+| `k8s.controlplane` | `/etc/kubernetes`, kubelet, kubeadm-config tars from this node |
 
 An etcd snapshot is API objects. It does not contain PVC bytes, image
 layers, or kubelet logs.
@@ -56,8 +56,8 @@ Numbered in `internal/pipeline/backup.go`:
 3. self-include first
 4. dump-first SQL (per-db failure)
 5. docker / lxc (one snapshot per instance)
-6. k8s pvc
-7. k8s etcd
+6. k8s pvc (stub)
+7. k8s etcd / control-plane this-node capture (row failure only)
 8. filesystem
 9. local snapshot + first verify
 10. pack-copy ingest
@@ -81,28 +81,28 @@ lands on argv. The embedded UI live-PATCHes YAML; there is no Save button. Off-s
 mode is exclusive: Locked Packs (`objectLock`, ingest list+put) or Live
 Engine Repo (`liveRepo`, needs read and delete). Backups lists bags;
 restore lives in the bag detail (`POST /v1/restore`) and writes under
-`$DATADIR/restore/<bag>/`. Control-plane kinds return the sourced
-sequence instead of pointing at the live etcd data-dir. First-run
+`$DATADIR/restore/<bag>/`. Control-plane kinds with a snapshot write
+those files beside under the data dir and still return the sourced
+sequence. The console cannot point at the live etcd data-dir. First-run
 `pannierd --setup` is restore-only: List `catalog/`, Get the newest cell
 and bags objects, then paste the vault engine password. An empty catalog
 fails closed and does not write default YAML.
 
-## House vs tenant satchels
+## House bag and one destination
 
 The top-level `localRepo` is the **shared engine**. One Kopia/restic/borg
 directory can bag the whole cluster, several namespaces, several compose
 projects, or several containers so they share deduplication. `Run a Bag
-Now` always packs this house satchel.
+Now` packs this house bag.
 
-`satchels:` are extra **tenant copies**. Each has its own `localRepo.path`
-and its own remotes. Use them when a customer wants their own off-side
-bag on their own systems. Packs are never mixed with house or with
-another tenant. A tenant copy cannot include etcd (the keyspace is the
-whole cluster). Kubernetes tenants need namespaces; Docker tenants need
-include names or compose projects.
+Selection (Docker, Kubernetes, LXC, host, dumps, namespace filters) is
+what goes in the bag. Control Plane (etcd + kubeadm files) is a house
+checkbox; namespace filters do not strip it.
 
-House remotes is a list: one shared dataset can copy unique packs to
-several locations.
+`remotes` is a **single** off-side destination. Extra remotes fail
+`ValidateCell`. Locked Packs vs Live Engine Repo is the mode of that
+destination. Tenant copies (`satchels:`) are retired: a cell does not
+map namespaces onto their own engine directories or remotes.
 
 ## This node, not the cluster
 
@@ -118,5 +118,5 @@ several locations.
 - Host (bare metal) paths are **this node's** filesystem. A cluster-wide
   host bag is one cell per node (or a later agent), not one node's `/etc`.
 
-A customer namespace is an API scope. It is not a substitute for a
-per-node host bag.
+A namespace filter is an API scope on this cell. It is not a substitute
+for a per-node host bag.

@@ -88,21 +88,17 @@ func CatalogWith(cfg config.File, found []source.Instance) []Item {
 		if len(dock) == 0 {
 			out = append(out, Item{
 				ID: "docker", Kind: source.KindDockerContainer, Name: "Docker Containers",
-				Note: "No containers listed yet. Add names under Containers to Bag, or run where Docker is listening.",
+				Note: "No containers listed yet. Add names under Docker Include, or run where Docker is listening.",
 			})
 		} else {
 			out = append(out, dock...)
 		}
 	}
 	if cfg.Selection.K8s {
-		role := cfg.Role
-		if role == "" {
-			role = config.RoleHouse
-		}
-		if cfg.Selection.IncludeControlPlane(role) {
+		if cfg.Selection.IncludeControlPlane() {
 			out = append(out, Item{
 				ID: "etcd", Kind: "k8s.etcd", Name: "etcd Keyspace", Sequence: true,
-				Note: "Control plane restore is a sourced sequence, not a live-data-dir button. Whole-cluster keyspace — house bag only.",
+				Note: "Control plane restore is a sourced sequence, not a live-data-dir button. Whole-cluster keyspace.",
 			})
 			out = append(out, Item{
 				ID: "controlplane", Kind: "k8s.controlplane", Name: "Control Plane Files", Sequence: true,
@@ -119,16 +115,34 @@ func CatalogWith(cfg config.File, found []source.Instance) []Item {
 			}
 			out = append(out, Item{
 				ID: "k8s.ns:" + ns, Kind: "k8s.namespace", Name: ns,
-				Note: "Namespace scope on the shared or tenant engine. PVC/workload discover is a stub; dumps still bag.",
+				Note: "Namespace scope on the shared engine. PVC/workload discover is a stub; dumps still bag.",
 			})
 		}
 	}
 	if cfg.Selection.LXC {
 		lx := itemsOf(found, source.KindLXCInstance)
 		if len(lx) == 0 {
+			skip := map[string]bool{}
+			for _, raw := range cfg.Selection.SkipLXC {
+				n := strings.TrimPrefix(strings.TrimSpace(raw), "lxc:")
+				if n != "" {
+					skip[n] = true
+				}
+			}
+			for _, raw := range cfg.Selection.LXCNames {
+				name := strings.TrimPrefix(strings.TrimSpace(raw), "lxc:")
+				if name == "" || skip[name] {
+					continue
+				}
+				lx = append(lx, Item{
+					ID: "lxc:" + name, Kind: source.KindLXCInstance, Name: name,
+				})
+			}
+		}
+		if len(lx) == 0 {
 			out = append(out, Item{
 				ID: "lxc", Kind: source.KindLXCInstance, Name: "LXC Instances",
-				Note: "No instances listed yet.",
+				Note: "No instances listed yet. Add names under LXC Names, or run where /var/lib/lxc is present.",
 			})
 		} else {
 			out = append(out, lx...)

@@ -79,12 +79,12 @@
       <section id="view-backups" class="view hidden">
         <header>
           <h1>Backups</h1>
-          <p class="lede">Each row is one bag. House bags share the cell engine. Tenant bags are a separate directory. Open a row to restore the whole bag, one container, or one database.</p>
+          <p class="lede">Each row is one bag from this cell. Open a row to restore the whole bag, one container, or one database.</p>
         </header>
         <div class="bags-layout">
           <div>
             <table class="parcels bags">
-              <thead><tr><th>Bag</th><th>Satchel</th><th>Parcels</th><th>Sites</th></tr></thead>
+              <thead><tr><th>Bag</th><th>Parcels</th><th>Sites</th></tr></thead>
               <tbody id="bags"></tbody>
             </table>
             <p id="bags-empty" class="empty hidden">No bags yet. Run a bag to snapshot the current selection.</p>
@@ -133,7 +133,7 @@
 
         <fieldset>
           <legend>House · Shared Engine</legend>
-          <p class="hint">One Kopia, restic, or borg directory on this cell. Whole cluster, several namespaces, several compose projects, or several containers share deduplication here. Run a bag now still packs this satchel even when tenant copies exist.</p>
+          <p class="hint">One Kopia, restic, or borg directory on this cell. Whole cluster, several namespaces, several compose projects, or several containers share deduplication here. Tick what this bag should include.</p>
           <label class="chk"><input type="checkbox" data-sel="docker"> Docker</label>
           <label class="chk"><input type="checkbox" data-sel="k8s"> Kubernetes</label>
           <label class="chk"><input type="checkbox" data-sel="controlPlane"> Control Plane (etcd)</label>
@@ -144,18 +144,24 @@
 
         <fieldset>
           <legend>House Scope</legend>
-          <p class="hint">Empty Kubernetes namespaces means every namespace this cell can see, plus etcd when Control Plane is on. Named namespaces (one per line) still share the house engine. Empty Docker include means every container on this engine. Host paths are this node only — Swarm tasks and Kubernetes pods on other nodes need a cell on those nodes.</p>
+          <p class="hint">Named Kubernetes namespaces (one per line) record intended scope on this engine. Empty means no extra namespace rows; etcd still follows the Control Plane checkbox. Empty Docker include or empty LXC names means every instance this cell can see. Skip lists are denylists. Host paths are this node only — Swarm tasks and Kubernetes pods on other nodes need a cell on those nodes.</p>
           <label>Namespaces
             <textarea id="namespaces" spellcheck="false" rows="3" placeholder="acme&#10;beta"></textarea>
           </label>
           <label>Compose Projects
             <textarea id="compose-projects" spellcheck="false" rows="3" placeholder="shop"></textarea>
           </label>
-          <label>Include Names
+          <label>Docker Include
             <textarea id="include-containers" spellcheck="false" rows="4" placeholder="web&#10;db"></textarea>
           </label>
-          <label>Skip Names
+          <label>Docker Skip
             <textarea id="skip-containers" spellcheck="false" rows="3" placeholder="build-cache"></textarea>
+          </label>
+          <label>LXC Names
+            <textarea id="lxc-names" spellcheck="false" rows="3" placeholder="mail&#10;git"></textarea>
+          </label>
+          <label>LXC Skip
+            <textarea id="skip-lxc" spellcheck="false" rows="2" placeholder="ephemeral"></textarea>
           </label>
           <label>Host Paths
             <textarea id="host-paths" spellcheck="false" rows="3" placeholder="/etc&#10;/var/lib/kubelet"></textarea>
@@ -182,16 +188,16 @@
         </fieldset>
 
         <fieldset>
-          <legend>House Off-Side Locations</legend>
-          <p class="hint">The shared engine can copy unique packs to more than one remote. Each location has its own Off-Side Mode. Locked Packs is the default for stores like B2 that charge extra for reads and deletes.</p>
+          <legend>Off-Side Destination</legend>
+          <p class="hint">One remote for this cell. Unique packs copy here after the local bag fills. Locked Packs is the default for stores that charge extra for reads and deletes.</p>
           <div id="house-locations"></div>
-          <button type="button" id="add-location" class="ghost">Add a Location</button>
+          <p id="dest-err" class="hint"></p>
         </fieldset>
 
         <div class="dual" id="dual-key-well">
           <section>
             <h2>Porter · Ingest</h2>
-            <p>List and put. No delete. Paths live on each location card above.</p>
+            <p>List and put. No delete. Paths live on the destination card above.</p>
           </section>
           <section class="steward">
             <h2>Steward · GC</h2>
@@ -201,14 +207,6 @@
           </section>
         </div>
 
-        <fieldset>
-          <legend>Tenant Copies</legend>
-          <p class="hint">A separate engine directory per customer or service. Their off-side bag never contains house data or another tenant. Extra local disk and CPU. The house bag still runs.</p>
-          <div id="satchels"></div>
-          <p id="satchels-empty" class="empty hidden">No tenant copies. House uses the shared engine for everything you ticked above.</p>
-          <button type="button" id="add-satchel" class="ghost">Add a Tenant Copy</button>
-          <p id="satchel-err" class="hint"></p>
-        </fieldset>
       </section>
     </main>
   </div>

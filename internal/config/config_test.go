@@ -64,7 +64,7 @@ func TestHouseAllowsOpenSelection(t *testing.T) {
 	if err := house.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !house.Selection.IncludeControlPlane(RoleHouse) {
+	if !house.Selection.IncludeControlPlane() {
 		t.Fatal("house with Control Plane includes etcd")
 	}
 }
@@ -73,42 +73,41 @@ func TestHouseNamespacesShareEngine(t *testing.T) {
 	f := File{
 		LocalRepo: LocalRepo{Path: "/var/lib/pannier/repo"},
 		Selection: Selection{K8s: true, Namespaces: []string{"acme", "beta"}},
-		Satchels: []Satchel{{
-			Name:      "acme",
-			Selection: Selection{K8s: true, Namespaces: []string{"acme"}},
-			LocalRepo: LocalRepo{Path: "/var/lib/pannier/satchels/acme"},
-		}},
+		Remotes:   []Remote{{Name: "off-side"}},
 	}
 	all := f.AllSatchels()
-	if len(all) != 2 || all[0].Name != HouseName || all[1].Name != "acme" {
+	if len(all) != 1 || all[0].Name != HouseName {
 		t.Fatalf("%+v", all)
 	}
 	if all[0].Apply(f).LocalRepo.Path != "/var/lib/pannier/repo" {
 		t.Fatal("house must keep the shared engine path")
 	}
-	if all[1].Apply(f).LocalRepo.Path != "/var/lib/pannier/satchels/acme" {
-		t.Fatal("tenant must use its own directory")
-	}
-	if all[0].Selection.IncludeControlPlane(RoleHouse) {
+	if all[0].Selection.IncludeControlPlane() {
 		t.Fatal("house with a namespace filter omits etcd unless ControlPlane is set")
 	}
-	if all[1].Selection.IncludeControlPlane(RoleTenant) {
-		t.Fatal("tenant must never receive etcd")
+	if err := f.ValidateCell(); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestTenantRejectsOpenDockerAndBareEtcd(t *testing.T) {
-	open := Satchel{Name: "acme", Role: RoleTenant, Selection: Selection{Docker: true}}
-	if err := open.Validate(); err == nil {
-		t.Fatal("tenant docker without names must fail")
+func TestValidateCellRejectsTenantSatchels(t *testing.T) {
+	f := File{
+		Satchels: []Satchel{{
+			Name:      "acme",
+			Selection: Selection{K8s: true, Namespaces: []string{"acme"}},
+		}},
 	}
-	etcd := Satchel{Name: "acme", Role: RoleTenant, Selection: Selection{K8s: true}}
-	if err := etcd.Validate(); err == nil {
-		t.Fatal("tenant k8s without namespaces must fail")
+	err := f.ValidateCell()
+	if err == nil || !strings.Contains(err.Error(), "tenant copies are retired") {
+		t.Fatalf("want retired satchels, got %v", err)
 	}
-	ok := Satchel{Name: "acme", Role: RoleTenant, Selection: Selection{K8s: true, Namespaces: []string{"acme"}}}
-	if err := ok.Validate(); err != nil {
-		t.Fatal(err)
+}
+
+func TestValidateCellRejectsExtraRemotes(t *testing.T) {
+	f := File{Remotes: []Remote{{Name: "a"}, {Name: "b"}}}
+	err := f.ValidateCell()
+	if err == nil || !strings.Contains(err.Error(), "one off-side destination") {
+		t.Fatalf("want single destination, got %v", err)
 	}
 }
 

@@ -10,11 +10,7 @@ const redacted = "***"
 func Redact(f File) File {
 	out := f
 	out.Remotes = redactRemotes(f.Remotes)
-	out.Satchels = make([]Satchel, len(f.Satchels))
-	copy(out.Satchels, f.Satchels)
-	for i := range out.Satchels {
-		out.Satchels[i].Remotes = redactRemotes(out.Satchels[i].Remotes)
-	}
+	out.Satchels = nil
 	return out
 }
 

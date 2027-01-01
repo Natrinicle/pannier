@@ -68,11 +68,11 @@
     debounceTimer = setTimeout(async () => {
       try {
         await api("/v1/config", { method: "PATCH", body: JSON.stringify(body) });
-        const errEl = document.getElementById("satchel-err");
+        const errEl = document.getElementById("dest-err");
         if (errEl) errEl.textContent = "";
       } catch (err) {
         console.warn(err);
-        const errEl = document.getElementById("satchel-err");
+        const errEl = document.getElementById("dest-err");
         if (errEl) errEl.textContent = String(err.message || err);
       }
     }, 400);
@@ -85,46 +85,45 @@
 
   function currentSelection(cfg) {
     const selection = Object.assign({}, cfg.selection);
-    document.querySelectorAll("#view-settings > fieldset [data-sel]").forEach((el) => {
-      if (el.closest(".satchel-card")) return;
-      selection[el.dataset.sel] = el.checked;
-    });
     document.querySelectorAll("[data-sel]").forEach((el) => {
-      if (el.closest(".satchel-card")) return;
       selection[el.dataset.sel] = el.checked;
     });
     selection.containers = lines(document.getElementById("include-containers"));
     selection.skipContainers = lines(document.getElementById("skip-containers"));
     selection.namespaces = lines(document.getElementById("namespaces"));
     selection.composeProjects = lines(document.getElementById("compose-projects"));
+    selection.lxcNames = lines(document.getElementById("lxc-names"));
+    selection.skipLxc = lines(document.getElementById("skip-lxc"));
     selection.hostPaths = lines(document.getElementById("host-paths"));
     return selection;
   }
 
   function field(root, key) {
-    const el = root.querySelector("[data-loc='" + key + "']") || root.querySelector("[data-satchel='" + key + "']");
+    const el = root.querySelector("[data-loc='" + key + "']");
     return el ? el.value : "";
   }
 
   function readLocations(root) {
     if (!root) return [];
-    const out = [];
-    root.querySelectorAll(":scope > .location-card").forEach((card) => {
-      const liveOn = !!(card.querySelector("[data-loc-mode='live']") && card.querySelector("[data-loc-mode='live']").checked);
-      out.push({
-        name: field(card, "name") || "off-side",
-        endpoint: field(card, "endpoint"),
-        bucket: field(card, "bucket"),
-        prefix: field(card, "prefix"),
-        objectLock: !liveOn,
-        liveRepo: liveOn,
-        ingestCreds: {
-          accessKeyFile: field(card, "accessKeyFile"),
-          secretKeyFile: field(card, "secretKeyFile")
-        }
-      });
-    });
-    return out;
+    const card = root.querySelector(":scope > .location-card");
+    if (!card) return [];
+    const liveOn = !!(card.querySelector("[data-loc-mode='live']") && card.querySelector("[data-loc-mode='live']").checked);
+    const rem = {
+      name: field(card, "name") || "off-side",
+      endpoint: field(card, "endpoint"),
+      bucket: field(card, "bucket"),
+      prefix: field(card, "prefix"),
+      objectLock: !liveOn,
+      liveRepo: liveOn,
+      ingestCreds: {
+        accessKeyFile: field(card, "accessKeyFile"),
+        secretKeyFile: field(card, "secretKeyFile")
+      }
+    };
+    if (!rem.endpoint && !rem.bucket && !rem.ingestCreds.accessKeyFile) {
+      return [rem];
+    }
+    return [rem];
   }
 
   function locationCard(rem, radioName) {
@@ -142,8 +141,7 @@
       "<label class=\"mode\"><input type=\"radio\" name=\"" + radioName + "\" data-loc-mode=\"locked\"" + (live ? "" : " checked") + ">" +
       "<span><strong>Locked Packs</strong><small>Unique packs. Object Lock blocks overwrite and delete. The remote is a bag of packs, not a repository you connect to.</small></span></label>" +
       "<label class=\"mode\"><input type=\"radio\" name=\"" + radioName + "\" data-loc-mode=\"live\"" + (live ? " checked" : "") + ">" +
-      "<span><strong>Live Engine Repo</strong><small>Full kopia, restic, or borg. The key must be allowed to read and delete.</small></span></label>" +
-      "<button type=\"button\" class=\"ghost loc-remove\">Remove</button>";
+      "<span><strong>Live Engine Repo</strong><small>Full kopia, restic, or borg. The key must be allowed to read and delete.</small></span></label>";
     return wrap;
   }
 
@@ -152,45 +150,6 @@
       el.oninput = onChange;
       el.onchange = onChange;
     });
-    root.querySelectorAll(".loc-remove").forEach((btn) => {
-      btn.onclick = () => {
-        btn.closest(".location-card").remove();
-        onChange();
-      };
-    });
-  }
-
-  function readSatchels() {
-    const out = [];
-    document.querySelectorAll("#satchels .satchel-card").forEach((card) => {
-      const sel = {
-        docker: !!(card.querySelector("[data-satchel-sel='docker']") || {}).checked,
-        k8s: !!(card.querySelector("[data-satchel-sel='k8s']") || {}).checked,
-        lxc: !!(card.querySelector("[data-satchel-sel='lxc']") || {}).checked,
-        bareMetal: !!(card.querySelector("[data-satchel-sel='bareMetal']") || {}).checked,
-        controlPlane: false,
-        namespaces: lines(card.querySelector("[data-satchel='namespaces']")),
-        composeProjects: lines(card.querySelector("[data-satchel='composeProjects']")),
-        containers: lines(card.querySelector("[data-satchel='containers']")),
-        skipContainers: lines(card.querySelector("[data-satchel='skipContainers']")),
-        hostPaths: lines(card.querySelector("[data-satchel='hostPaths']"))
-      };
-      const dumps = [];
-      const dumpName = ((card.querySelector("[data-satchel='dumpName']") || {}).value || "").trim();
-      const dumpCmd = ((card.querySelector("[data-satchel='dumpCommand']") || {}).value || "").trim();
-      if (dumpName && dumpCmd) {
-        dumps.push({ name: dumpName, kind: "postgres", command: dumpCmd.split(/\s+/), filename: dumpName });
-      }
-      out.push({
-        name: (card.querySelector("[data-satchel='name']") || {}).value || "",
-        role: "tenant",
-        localRepo: { path: (card.querySelector("[data-satchel='repo']") || {}).value || "" },
-        remotes: readLocations(card.querySelector(".satchel-locations")),
-        selection: sel,
-        dumps: dumps
-      });
-    });
-    return out;
   }
 
   let houseCfg = {};
@@ -199,71 +158,16 @@
     livePatch({
       selection: currentSelection(houseCfg),
       remotes: readLocations(document.getElementById("house-locations")),
-      dumps: readDumps(),
-      satchels: readSatchels()
+      dumps: readDumps()
     });
   }
 
   function renderHouseLocations(remotes) {
     const el = document.getElementById("house-locations");
     el.innerHTML = "";
-    (remotes && remotes.length ? remotes : [{ name: "off-side" }]).forEach((rem, i) => {
-      el.appendChild(locationCard(rem, "house-offside-" + i));
-    });
+    const rem = remotes && remotes.length ? remotes[0] : { name: "off-side" };
+    el.appendChild(locationCard(rem, "house-offside"));
     bindEditors(el, patchHouse);
-  }
-
-  function renderSatchels(list) {
-    const root = document.getElementById("satchels");
-    const empty = document.getElementById("satchels-empty");
-    root.innerHTML = "";
-    const rows = Array.isArray(list) ? list : [];
-    empty.classList.toggle("hidden", rows.length > 0);
-    rows.forEach((s, i) => renderSatchelCard(root, s, i));
-  }
-
-  function renderSatchelCard(root, s, i) {
-    const sel = s.selection || {};
-    const card = document.createElement("div");
-    card.className = "satchel-card";
-    card.innerHTML =
-      "<h3>Tenant Copy</h3>" +
-      "<label>Name <input data-satchel=\"name\" value=\"" + esc(s.name || "") + "\" placeholder=\"acme\"></label>" +
-      "<label>Local Repo Path <input data-satchel=\"repo\" spellcheck=\"false\" value=\"" +
-        esc((s.localRepo && s.localRepo.path) || "") + "\" placeholder=\"data dir / satchels / acme / repo\"></label>" +
-      "<p class=\"hint\">This directory is a separate Kopia/restic/borg dataset. House still uses the shared engine.</p>" +
-      "<label class=\"chk\"><input type=\"checkbox\" data-satchel-sel=\"docker\"" + (sel.docker ? " checked" : "") + "> Docker</label>" +
-      "<label class=\"chk\"><input type=\"checkbox\" data-satchel-sel=\"k8s\"" + (sel.k8s ? " checked" : "") + "> Kubernetes</label>" +
-      "<label class=\"chk\"><input type=\"checkbox\" data-satchel-sel=\"lxc\"" + (sel.lxc ? " checked" : "") + "> LXC</label>" +
-      "<label class=\"chk\"><input type=\"checkbox\" data-satchel-sel=\"bareMetal\"" + (sel.bareMetal ? " checked" : "") + "> Host (Bare Metal)</label>" +
-      "<label>Namespaces <textarea data-satchel=\"namespaces\" rows=\"2\">" + esc((sel.namespaces || []).join("\n")) + "</textarea></label>" +
-      "<label>Compose Projects <textarea data-satchel=\"composeProjects\" rows=\"2\">" + esc((sel.composeProjects || []).join("\n")) + "</textarea></label>" +
-      "<label>Include Names <textarea data-satchel=\"containers\" rows=\"2\">" + esc((sel.containers || []).join("\n")) + "</textarea></label>" +
-      "<label>Skip Names <textarea data-satchel=\"skipContainers\" rows=\"2\">" + esc((sel.skipContainers || []).join("\n")) + "</textarea></label>" +
-      "<label>Host Paths <textarea data-satchel=\"hostPaths\" rows=\"2\">" + esc((sel.hostPaths || []).join("\n")) + "</textarea></label>" +
-      "<label>Dump Name <input data-satchel=\"dumpName\" value=\"" + esc((s.dumps && s.dumps[0] && s.dumps[0].name) || "") + "\" placeholder=\"acmedb\"></label>" +
-      "<label>Dump Command <input data-satchel=\"dumpCommand\" spellcheck=\"false\" value=\"" +
-        esc((s.dumps && s.dumps[0] && (Array.isArray(s.dumps[0].command) ? s.dumps[0].command.join(" ") : s.dumps[0].command)) || "") +
-        "\" placeholder=\"pg_dump -Fc app\"></label>" +
-      "<p class=\"hint\">Tenant copies never include etcd. Kubernetes needs namespaces. Docker needs names or compose projects.</p>" +
-      "<div class=\"satchel-locations\"></div>" +
-      "<button type=\"button\" class=\"ghost add-satchel-location\">Add a Location</button>" +
-      "<button type=\"button\" class=\"ghost satchel-remove\">Remove Tenant Copy</button>";
-    root.appendChild(card);
-    const locRoot = card.querySelector(".satchel-locations");
-    const rems = s.remotes && s.remotes.length ? s.remotes : [{ name: s.name || "tenant" }];
-    rems.forEach((rem, j) => locRoot.appendChild(locationCard(rem, "satchel-" + i + "-" + j)));
-    bindEditors(card, patchHouse);
-    card.querySelector(".add-satchel-location").onclick = () => {
-      locRoot.appendChild(locationCard({ name: field(card, "name") || "tenant" }, "satchel-" + i + "-" + locRoot.children.length));
-      bindEditors(card, patchHouse);
-      patchHouse();
-    };
-    card.querySelector(".satchel-remove").onclick = () => {
-      card.remove();
-      document.getElementById("satchels-empty").classList.toggle("hidden", document.querySelectorAll("#satchels .satchel-card").length > 0);
-      patchHouse();
-    };
   }
 
   function dumpCommand(d) {
@@ -333,7 +237,6 @@
       tr.dataset.id = b.id;
       tr.tabIndex = 0;
       tr.innerHTML = "<td>" + esc(fmtTime(b.started) || b.id) + "</td><td>" +
-        esc(b.satchel || "house") + "</td><td>" +
         (b.parcels || (b.contents || []).length) + "</td><td>" + (b.sites || "—") + "</td>";
       tr.addEventListener("click", () => openBagDetail(b.id));
       tr.addEventListener("keydown", (e) => {
@@ -457,7 +360,6 @@
     }
     houseCfg = cfg;
     document.querySelectorAll("[data-sel]").forEach((el) => {
-      if (el.closest(".satchel-card")) return;
       el.checked = !!cfg.selection && !!cfg.selection[el.dataset.sel];
       el.onchange = patchHouse;
     });
@@ -465,13 +367,17 @@
     const skip = document.getElementById("skip-containers");
     const ns = document.getElementById("namespaces");
     const compose = document.getElementById("compose-projects");
+    const lxc = document.getElementById("lxc-names");
+    const skipLxc = document.getElementById("skip-lxc");
     const hosts = document.getElementById("host-paths");
     inc.value = ((cfg.selection && cfg.selection.containers) || []).join("\n");
     skip.value = ((cfg.selection && cfg.selection.skipContainers) || []).join("\n");
     ns.value = ((cfg.selection && cfg.selection.namespaces) || []).join("\n");
     compose.value = ((cfg.selection && cfg.selection.composeProjects) || []).join("\n");
+    lxc.value = ((cfg.selection && cfg.selection.lxcNames) || []).join("\n");
+    skipLxc.value = ((cfg.selection && cfg.selection.skipLxc) || []).join("\n");
     hosts.value = ((cfg.selection && cfg.selection.hostPaths) || []).join("\n");
-    inc.oninput = skip.oninput = ns.oninput = compose.oninput = hosts.oninput = patchHouse;
+    inc.oninput = skip.oninput = ns.oninput = compose.oninput = lxc.oninput = skipLxc.oninput = hosts.oninput = patchHouse;
     renderDumps(cfg);
     document.querySelectorAll("[data-sched]").forEach((el) => {
       el.value = (cfg.schedule && cfg.schedule[el.dataset.sched]) || "";
@@ -482,7 +388,6 @@
       };
     });
     renderHouseLocations(cfg.remotes || []);
-    renderSatchels(cfg.satchels || []);
   }
 
   document.getElementById("run-backup").addEventListener("click", async () => {
@@ -503,20 +408,6 @@
 
   document.getElementById("restore-selected").addEventListener("click", () => restoreBag(false));
   document.getElementById("restore-all").addEventListener("click", () => restoreBag(true));
-  document.getElementById("add-location").addEventListener("click", () => {
-    const el = document.getElementById("house-locations");
-    el.appendChild(locationCard({ name: "off-side" }, "house-offside-" + el.children.length));
-    bindEditors(el, patchHouse);
-    patchHouse();
-  });
-  document.getElementById("add-satchel").addEventListener("click", () => {
-    const root = document.getElementById("satchels");
-    const n = root.children.length + 1;
-    const name = "customer-" + n;
-    renderSatchelCard(root, { name: name, selection: { k8s: true, namespaces: [name] }, remotes: [{ name: name }] }, n);
-    document.getElementById("satchels-empty").classList.add("hidden");
-    patchHouse();
-  });
   document.getElementById("add-dump").addEventListener("click", () => {
     const tb = document.getElementById("dumps");
     const tr = document.createElement("tr");

@@ -44,7 +44,7 @@ func Pick(ctx context.Context, sel config.Selection) []Instance {
 			live = nil
 		}
 		include := sel.LXCNames
-		out = append(out, filter(live, KindLXCInstance, "lxc:", include, nil)...)
+		out = append(out, filter(live, KindLXCInstance, "lxc:", include, sel.SkipLXC)...)
 	}
 	return out
 }

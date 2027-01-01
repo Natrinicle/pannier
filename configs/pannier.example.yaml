@@ -42,26 +42,13 @@ selection:
   skipContainers: [build-cache]
   namespaces: []
   composeProjects: []
+  # Empty lxcNames: every directory under /var/lib/lxc when lxc: true.
+  lxcNames: []
+  skipLxc: []
   hostPaths: [/etc]
 
-# Extra isolated copies. Each is its own engine directory and remotes.
-# House above still bags the shared engine at the same time.
-# satchels:
-#   - name: acme
-#     localRepo:
-#       path: /var/lib/pannier/satchels/acme
-#     selection:
-#       k8s: true
-#       namespaces: [acme]
-#     remotes:
-#       - name: acme-off-side
-#         endpoint: s3.acme.example
-#         bucket: acme-backups
-#         prefix: pannier/
-#         objectLock: true
-#         ingestCreds:
-#           accessKeyFile: /etc/pannier/acme-ingest-access
-#           secretKeyFile: /etc/pannier/acme-ingest-secret
+# One off-side destination. Extra remotes fail ValidateCell.
+# Namespace filters above still share this engine.
 
 dumps:
   - name: appdb

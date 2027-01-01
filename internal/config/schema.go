@@ -22,9 +22,8 @@ type File struct {
 	Dumps       []Dump      `yaml:"dumps" json:"dumps"`
 	SelfInclude bool        `yaml:"selfInclude" json:"selfInclude"`
 	Retention   Retention   `yaml:"retention" json:"retention"`
-	// Satchels are extra isolated copies (customer off-side bags). The
-	// house bag is the top-level LocalRepo + Selection + Remotes and
-	// keeps using the shared engine.
+	// Satchels is retired. A cell bags the house selection to one
+	// destination. Non-empty values fail ValidateCell.
 	Satchels []Satchel `yaml:"satchels,omitempty" json:"satchels,omitempty"`
 	// Role is set on an overlay during a run. Empty means house.
 	Role string `yaml:"-" json:"-"`
@@ -84,6 +83,7 @@ type Selection struct {
 	ComposeProjects []string `yaml:"composeProjects,omitempty" json:"composeProjects,omitempty"`
 	Namespaces      []string `yaml:"namespaces,omitempty" json:"namespaces,omitempty"`
 	LXCNames        []string `yaml:"lxcNames,omitempty" json:"lxcNames,omitempty"`
+	SkipLXC         []string `yaml:"skipLxc,omitempty" json:"skipLxc,omitempty"`
 	HostPaths       []string `yaml:"hostPaths,omitempty" json:"hostPaths,omitempty"`
 }
 
@@ -135,18 +135,18 @@ func (f File) ValidateCell() error {
 	if err := f.ValidateSatchels(); err != nil {
 		return err
 	}
-	for _, s := range f.AllSatchels() {
-		for _, r := range s.Remotes {
-			if !r.MaintenanceCreds.Empty() {
-				return fmt.Errorf("%w (remote %q satchel %q)", ErrCellHasMaintenanceCreds, r.Name, s.Name)
-			}
+	if err := f.ValidateDestination(); err != nil {
+		return err
+	}
+	for _, r := range f.Remotes {
+		if !r.MaintenanceCreds.Empty() {
+			return fmt.Errorf("%w (remote %q)", ErrCellHasMaintenanceCreds, r.Name)
 		}
 	}
 	return nil
 }
 
-// ValidateIngestOnly checks this overlay's remotes. Use during a satchel
-// run so a tenant copy does not re-validate sibling satchels.
+// ValidateIngestOnly checks this cell's remotes.
 func (f File) ValidateIngestOnly() error {
 	for _, r := range f.Remotes {
 		if !r.MaintenanceCreds.Empty() {
@@ -157,11 +157,9 @@ func (f File) ValidateIngestOnly() error {
 }
 
 func (f File) HasMaintenanceCreds() bool {
-	for _, s := range f.AllSatchels() {
-		for _, r := range s.Remotes {
-			if !r.MaintenanceCreds.Empty() {
-				return true
-			}
+	for _, r := range f.Remotes {
+		if !r.MaintenanceCreds.Empty() {
+			return true
 		}
 	}
 	return false

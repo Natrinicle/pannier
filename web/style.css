@@ -228,20 +228,14 @@ fieldset textarea {
 }
 .dumps button { padding: 0.35rem 0.8rem; }
 
-.location-card, .satchel-card {
+.location-card {
   border: 1px solid var(--straw);
   border-radius: 12px;
   padding: 0.9rem 1rem 1rem;
   margin: 0.75rem 0;
   background: #fffaf1;
 }
-.satchel-card h3 {
-  font-family: Georgia, "Palatino Linotype", serif;
-  font-weight: 500;
-  margin: 0 0 0.45rem;
-}
-.location-card label, .satchel-card label { display: grid; gap: 0.25rem; margin: 0.4rem 0; }
-.satchel-locations { margin-top: 0.5rem; }
+.location-card label { display: grid; gap: 0.25rem; margin: 0.4rem 0; }
 
 .dual {
   display: grid;
