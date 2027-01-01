@@ -66,6 +66,7 @@ Numbered in `internal/pipeline/backup.go`:
 13. scheduled check
 14. start-test
 15. maint GC never on cell
+16. catalog Put (`catalog/` cell + bags JSON, after off-side copy; Put failure fails the bag)
 
 ## Console
 
@@ -81,7 +82,10 @@ mode is exclusive: Locked Packs (`objectLock`, ingest list+put) or Live
 Engine Repo (`liveRepo`, needs read and delete). Backups lists bags;
 restore lives in the bag detail (`POST /v1/restore`) and writes under
 `$DATADIR/restore/<bag>/`. Control-plane kinds return the sourced
-sequence instead of pointing at the live etcd data-dir.
+sequence instead of pointing at the live etcd data-dir. First-run
+`pannierd --setup` is restore-only: List `catalog/`, Get the newest cell
+and bags objects, then paste the vault engine password. An empty catalog
+fails closed and does not write default YAML.
 
 ## House vs tenant satchels
 
