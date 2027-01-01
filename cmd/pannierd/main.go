@@ -14,6 +14,7 @@ import (
 	"pannier.dev/internal/engine"
 	"pannier.dev/internal/pipeline"
 	"pannier.dev/internal/server"
+	"pannier.dev/internal/setup"
 	"pannier.dev/web"
 )
 
@@ -22,6 +23,7 @@ func main() {
 	cfgPath := flag.String("config", "", "YAML config path")
 	dataDir := flag.String("data", "", "state directory (default $HOME/.var/pannier)")
 	run := flag.String("run", "", "oneshot job: backup or packcopy, then exit (no HTTP, no token on argv)")
+	doSetup := flag.Bool("setup", false, "restore-only first run from a catalog-aware bag")
 	flag.Parse()
 
 	dir := *dataDir
@@ -40,17 +42,30 @@ func main() {
 	if path == "" {
 		path = filepath.Join(dir, "pannier.yaml")
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		if !os.IsNotExist(err) {
+	var cfg config.File
+	if *doSetup {
+		restored, serve, err := runSetup(dir)
+		if err != nil {
 			log.Fatal(err)
 		}
-		cfg = config.Default()
-		cfg.DataDir = dir
-		if err := config.Write(path, cfg); err != nil {
-			log.Fatal(err)
+		if !serve {
+			return
 		}
-		log.Printf("wrote default config %s (engine=%s)", path, cfg.Engine)
+		cfg = restored
+	} else {
+		var err error
+		cfg, err = config.Load(path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				log.Fatal(err)
+			}
+			cfg = config.Default()
+			cfg.DataDir = dir
+			if err := config.Write(path, cfg); err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("wrote default config %s (engine=%s)", path, cfg.Engine)
+		}
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = dir
@@ -105,6 +120,33 @@ func main() {
 	}
 	log.Printf("pannierd loopback %s engine=%s", cfg.Listen, cfg.Engine)
 	log.Fatal(hs.ListenAndServe())
+}
+
+func runSetup(dir string) (config.File, bool, error) {
+	a, err := setup.Prompt(setup.Deps{Stdin: os.Stdin, Stdout: os.Stdout})
+	if err != nil {
+		return config.File{}, false, err
+	}
+	a.DataDir = dir
+	cfg, err := setup.Run(context.Background(), a, setup.Deps{Stdin: os.Stdin, Stdout: os.Stdout})
+	if err != nil {
+		return config.File{}, false, err
+	}
+	bags := pipeline.LoadBags(dir)
+	fmt.Fprintf(os.Stdout, "restored %d bags\n", len(bags))
+	kinds := map[string]int{}
+	for _, b := range bags {
+		for _, it := range b.Contents {
+			kinds[it.Kind]++
+		}
+	}
+	for k, n := range kinds {
+		fmt.Fprintf(os.Stdout, "  %s: %d\n", k, n)
+	}
+	if a.Surface != "web" {
+		return cfg, false, nil
+	}
+	return cfg, true, nil
 }
 
 func runOneshot(kind string, cfg config.File, eng engine.Engine) error {
