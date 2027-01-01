@@ -23,6 +23,7 @@ import (
 	"pannier.dev/internal/engine"
 	"pannier.dev/internal/pipeline"
 	"pannier.dev/internal/s3"
+	"pannier.dev/internal/setup"
 	"pannier.dev/internal/source"
 )
 
@@ -258,18 +259,35 @@ func (s *Server) getBag(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "bag not found", http.StatusNotFound)
 }
 
-type restoreReq struct {
-	BagID  string   `json:"bagId"`
-	Items  []string `json:"items"`
-	Target string   `json:"target"`
+type RestoreReq struct {
+	BagID    string   `json:"bagId"`
+	Items    []string `json:"items"`
+	Target   string   `json:"target"`
+	DumpMode string   `json:"dumpMode,omitempty"`
 }
 
-type restoreOut struct {
+type RestoreOut struct {
 	OK       bool     `json:"ok"`
 	Target   string   `json:"target"`
 	Restored []string `json:"restored"`
 	Skipped  []string `json:"skipped"`
 	Sequence []string `json:"sequence,omitempty"`
+	DumpMode string   `json:"dumpMode,omitempty"`
+}
+
+type restoreReq = RestoreReq
+type restoreOut = RestoreOut
+
+func restoreHTTPError(err error) int {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "dumpMode required"),
+		strings.Contains(msg, "data dir"),
+		strings.Contains(msg, "nothing to restore"):
+		return 400
+	default:
+		return 500
+	}
 }
 
 func (s *Server) runRestore(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +296,7 @@ func (s *Server) runRestore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	var req restoreReq
+	var req RestoreReq
 	if err := json.Unmarshal(body, &req); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -311,10 +329,35 @@ func (s *Server) runRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	out, err := RestoreBag(r.Context(), bag, req, eng, repo, dataDir)
+	if err != nil {
+		http.Error(w, err.Error(), restoreHTTPError(err))
+		return
+	}
+	writeJSON(w, out)
+}
+
+func RestoreBag(ctx context.Context, bag pipeline.Bag, req RestoreReq, eng engine.Engine, repo engine.Repo, dataDir string) (RestoreOut, error) {
 	wantAll := len(req.Items) == 0 || (len(req.Items) == 1 && req.Items[0] == "all")
 	want := map[string]bool{}
 	for _, id := range req.Items {
 		want[id] = true
+	}
+
+	needDump := false
+	for _, it := range bag.Contents {
+		if !wantAll && !want[it.ID] {
+			continue
+		}
+		if it.Kind == "db.dump" {
+			needDump = true
+			break
+		}
+	}
+	if needDump {
+		if _, err := setup.PickDumpMode("db.dump", req.DumpMode); err != nil {
+			return RestoreOut{}, err
+		}
 	}
 
 	target := req.Target
@@ -322,11 +365,10 @@ func (s *Server) runRestore(w http.ResponseWriter, r *http.Request) {
 		target = filepath.Join(dataDir, "restore", bag.ID)
 	}
 	if !pathInside(dataDir, target) {
-		http.Error(w, "restore target must stay under the data dir", 400)
-		return
+		return RestoreOut{}, fmt.Errorf("restore target must stay under the data dir")
 	}
 
-	out := restoreOut{Target: target, Restored: []string{}, Skipped: []string{}}
+	out := RestoreOut{Target: target, Restored: []string{}, Skipped: []string{}, DumpMode: req.DumpMode}
 	needSequence := false
 	for _, it := range bag.Contents {
 		if !wantAll && !want[it.ID] {
@@ -339,11 +381,10 @@ func (s *Server) runRestore(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			dest := filepath.Join(target, it.ID)
-			if err := eng.Restore(r.Context(), engine.RestoreIn{
+			if err := eng.Restore(ctx, engine.RestoreIn{
 				Repo: repo, ID: it.SnapshotID, Target: dest,
 			}); err != nil {
-				http.Error(w, err.Error(), 500)
-				return
+				return RestoreOut{}, err
 			}
 			out.Restored = append(out.Restored, it.ID)
 			continue
@@ -353,11 +394,10 @@ func (s *Server) runRestore(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		dest := filepath.Join(target, it.ID)
-		if err := eng.Restore(r.Context(), engine.RestoreIn{
+		if err := eng.Restore(ctx, engine.RestoreIn{
 			Repo: repo, ID: it.SnapshotID, Target: dest,
 		}); err != nil {
-			http.Error(w, err.Error(), 500)
-			return
+			return RestoreOut{}, err
 		}
 		out.Restored = append(out.Restored, it.ID)
 	}
@@ -365,11 +405,10 @@ func (s *Server) runRestore(w http.ResponseWriter, r *http.Request) {
 		out.Sequence = append([]string(nil), pipeline.ControlPlaneSteps...)
 	}
 	if len(out.Restored) == 0 && !needSequence {
-		http.Error(w, "nothing to restore in that selection", 400)
-		return
+		return RestoreOut{}, fmt.Errorf("nothing to restore in that selection")
 	}
 	out.OK = true
-	writeJSON(w, out)
+	return out, nil
 }
 
 // pathInside keeps restore-beside on this cell. Restore must not be able

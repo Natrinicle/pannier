@@ -161,7 +161,7 @@ func TestRestoreSelectedItems(t *testing.T) {
 			},
 		}},
 	}
-	body := `{"bagId":"bag-demo","items":["appdb"]}`
+	body := `{"bagId":"bag-demo","items":["appdb"],"dumpMode":"new"}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/restore", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer x")
 	rec := httptest.NewRecorder()
@@ -416,4 +416,79 @@ func (patchDenyStore) Put(context.Context, string, io.Reader, int64) error {
 }
 func (patchDenyStore) Get(context.Context, string) (io.ReadCloser, error) {
 	return nil, os.ErrNotExist
+}
+
+func dumpRestoreServer(t *testing.T) *Server {
+	t.Helper()
+	return &Server{
+		Password: "x",
+		DataDir:  t.TempDir(),
+		Eng:      engine.NewFake(),
+		Bags: []pipeline.Bag{{
+			ID: "bag-demo",
+			Contents: []pipeline.Item{
+				{ID: "self", Kind: "pannier.self", SnapshotID: "s-self", Restorable: true},
+				{ID: "appdb", Kind: "db.dump", SnapshotID: "s-db", Restorable: true},
+			},
+		}},
+	}
+}
+
+func TestRestoreDbDumpRequiresDumpMode(t *testing.T) {
+	s := dumpRestoreServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/v1/restore", strings.NewReader(`{"bagId":"bag-demo","items":["appdb"]}`))
+	req.Header.Set("Authorization", "Bearer x")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("without dumpMode code %d body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "dumpMode required: overwrite or new") {
+		t.Fatalf("body %q", rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/restore", strings.NewReader(`{"bagId":"bag-demo","items":["appdb"],"dumpMode":"new"}`))
+	req.Header.Set("Authorization", "Bearer x")
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("dumpMode=new code %d body %s", rec.Code, rec.Body.String())
+	}
+	var out restoreOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.DumpMode != "new" {
+		t.Fatalf("dumpMode in JSON %q", out.DumpMode)
+	}
+	marker := filepath.Join(s.DataDir, "restore", "bag-demo", "appdb", "RESTORED")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("RESTORED under DataDir: %v", err)
+	}
+}
+
+func TestRestoreDumpModeStaysUnderDataDir(t *testing.T) {
+	s := dumpRestoreServer(t)
+	body := `{"bagId":"bag-demo","items":["appdb"],"dumpMode":"overwrite","target":"/var/lib/etcd"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer x")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "data dir") {
+		t.Fatalf("body %q", rec.Body.String())
+	}
+}
+
+func TestRestoreNonDumpNeedsNoDumpMode(t *testing.T) {
+	s := dumpRestoreServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/v1/restore", strings.NewReader(`{"bagId":"bag-demo","items":["self"]}`))
+	req.Header.Set("Authorization", "Bearer x")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
+	}
 }

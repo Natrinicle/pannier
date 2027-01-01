@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"pannier.dev/internal/config"
@@ -144,6 +145,30 @@ func runSetup(dir string) (config.File, bool, error) {
 		fmt.Fprintf(os.Stdout, "  %s: %d\n", k, n)
 	}
 	if a.Surface != "web" {
+		bagID, items, dumpMode, err := setup.PromptRestore(os.Stdin, os.Stdout, bags)
+		if err != nil {
+			return cfg, false, err
+		}
+		if bagID != "" {
+			eng, err := engine.New(cfg.Engine, engine.ExecRunner{})
+			if err != nil {
+				return cfg, false, err
+			}
+			var bag pipeline.Bag
+			for _, b := range bags {
+				if b.ID == bagID {
+					bag = b
+					break
+				}
+			}
+			out, err := server.RestoreBag(context.Background(), bag, server.RestoreReq{
+				BagID: bagID, Items: items, DumpMode: dumpMode,
+			}, eng, cfg.RepoFor(bag.Satchel), dir)
+			if err != nil {
+				return cfg, false, err
+			}
+			fmt.Fprintf(os.Stdout, "wrote beside %s restored %s\n", out.Target, strings.Join(out.Restored, ", "))
+		}
 		return cfg, false, nil
 	}
 	return cfg, true, nil
