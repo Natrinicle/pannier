@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +16,7 @@ import (
 	"pannier.dev/internal/config"
 	"pannier.dev/internal/engine"
 	"pannier.dev/internal/pipeline"
+	objs "pannier.dev/internal/s3"
 )
 
 func TestListenAddrRejectsWAN(t *testing.T) {
@@ -242,6 +246,44 @@ func TestRestoreSelectedContainer(t *testing.T) {
 	}
 }
 
+func TestRestoreSequenceWriteBeside(t *testing.T) {
+	dir := t.TempDir()
+	fake := engine.NewFake()
+	s := &Server{
+		Password: "x",
+		DataDir:  dir,
+		Eng:      fake,
+		Bags: []pipeline.Bag{{
+			ID: "bag-demo",
+			Contents: []pipeline.Item{
+				{ID: "etcd", Kind: "k8s.etcd", Sequence: true, SnapshotID: "s-etcd"},
+			},
+		}},
+	}
+	body := `{"bagId":"bag-demo","items":["etcd"]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer x")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
+	}
+	var out restoreOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Restored) != 1 || out.Restored[0] != "etcd" {
+		t.Fatalf("restored %+v", out.Restored)
+	}
+	if len(out.Sequence) == 0 {
+		t.Fatal("write-beside still returns the sourced sequence")
+	}
+	marker := filepath.Join(dir, "restore", "bag-demo", "etcd", "RESTORED")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("write-beside: %v", err)
+	}
+}
+
 func TestRestoreRejectsLiveEtcdPath(t *testing.T) {
 	s := &Server{
 		Password: "x",
@@ -272,4 +314,106 @@ func TestConfigRequiresAuth(t *testing.T) {
 	if rec.Code != 401 {
 		t.Fatalf("code %d", rec.Code)
 	}
+}
+
+func TestPatchConfigPutThenWrite(t *testing.T) {
+	dir := t.TempDir()
+	off := t.TempDir()
+	cfgPath := filepath.Join(dir, "pannier.yaml")
+	cfg := config.File{
+		Engine:   engine.FakeKind,
+		DataDir:  dir,
+		Listen:   "127.0.0.1:3477",
+		Schedule: config.Schedule{Backup: "0 2 * * *"},
+		Remotes: []config.Remote{{
+			Name:        "off",
+			Endpoint:    "file://" + off,
+			Bucket:      "bag",
+			Prefix:      "cell",
+			ObjectLock:  true,
+			IngestCreds: &config.Creds{AccessKey: "a", SecretKey: "b"},
+		}},
+	}
+	if err := config.Write(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Password: "x", Cfg: cfg, CfgPath: cfgPath, DataDir: dir}
+	body := `{"schedule":{"backup":"0 3 * * *"}}`
+	req := httptest.NewRequest(http.MethodPatch, "/v1/config", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer x")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Schedule.Backup != "0 3 * * *" {
+		t.Fatalf("yaml schedule %q", loaded.Schedule.Backup)
+	}
+	st, err := objs.Open("file://"+off, "bag", "cell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := st.List(context.Background(), "catalog/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cellKey string
+	for _, k := range keys {
+		if strings.HasSuffix(k, "-cell.json") {
+			cellKey = k
+		}
+	}
+	if cellKey == "" {
+		t.Fatalf("no cell catalog in %v", keys)
+	}
+	rc, err := st.Get(context.Background(), cellKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "0 3 * * *") {
+		t.Fatalf("catalog %s", b)
+	}
+
+	deny := &Server{
+		Password: "x",
+		Cfg:      loaded,
+		CfgPath:  cfgPath,
+		DataDir:  dir,
+		OpenStore: func(config.Remote) (objs.ObjectStore, error) {
+			return patchDenyStore{}, nil
+		},
+	}
+	req = httptest.NewRequest(http.MethodPatch, "/v1/config", strings.NewReader(`{"schedule":{"backup":"0 4 * * *"}}`))
+	req.Header.Set("Authorization", "Bearer x")
+	rec = httptest.NewRecorder()
+	deny.Handler().ServeHTTP(rec, req)
+	if rec.Code != 500 {
+		t.Fatalf("denied put code %d", rec.Code)
+	}
+	loaded, err = config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Schedule.Backup != "0 3 * * *" {
+		t.Fatalf("yaml must stay 0 3 after failed put, got %q", loaded.Schedule.Backup)
+	}
+}
+
+type patchDenyStore struct{}
+
+func (patchDenyStore) List(context.Context, string) ([]string, error) { return nil, nil }
+func (patchDenyStore) Put(context.Context, string, io.Reader, int64) error {
+	return errors.New("denied")
+}
+func (patchDenyStore) Get(context.Context, string) (io.ReadCloser, error) {
+	return nil, os.ErrNotExist
 }

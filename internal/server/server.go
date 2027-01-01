@@ -18,25 +18,28 @@ import (
 	"sync"
 	"time"
 
+	"pannier.dev/internal/catalog"
 	"pannier.dev/internal/config"
 	"pannier.dev/internal/engine"
 	"pannier.dev/internal/pipeline"
+	"pannier.dev/internal/s3"
 	"pannier.dev/internal/source"
 )
 
 type Server struct {
-	mu       sync.Mutex
-	Cfg      config.File
-	CfgPath  string
-	DataDir  string
-	Password string
-	Eng      engine.Engine
-	Web      fs.FS
-	Last     pipeline.Result
-	LastErr  string
-	LastAt   time.Time
-	Running  bool
-	Bags     []pipeline.Bag
+	mu        sync.Mutex
+	Cfg       config.File
+	CfgPath   string
+	DataDir   string
+	Password  string
+	Eng       engine.Engine
+	Web       fs.FS
+	Last      pipeline.Result
+	LastErr   string
+	LastAt    time.Time
+	Running   bool
+	Bags      []pipeline.Bag
+	OpenStore func(config.Remote) (s3.ObjectStore, error)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -181,11 +184,23 @@ func (s *Server) patchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Cfg = mergeFile(s.Cfg, patch, body)
-	if err := s.Cfg.ValidateCell(); err != nil {
+	next := mergeFile(s.Cfg, patch, body)
+	if err := next.ValidateCell(); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
+	if len(next.Remotes) > 0 {
+		st, err := s.openStore(next.Remotes[0])
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		if _, err := catalog.PutCell(r.Context(), st, catalog.BuildCell(next, time.Now())); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+	}
+	s.Cfg = next
 	if err := config.Write(s.CfgPath, s.Cfg); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -319,7 +334,18 @@ func (s *Server) runRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		if it.Sequence {
 			needSequence = true
-			out.Skipped = append(out.Skipped, it.ID+": control-plane sequence")
+			if it.SnapshotID == "" {
+				out.Skipped = append(out.Skipped, it.ID+": control-plane sequence")
+				continue
+			}
+			dest := filepath.Join(target, it.ID)
+			if err := eng.Restore(r.Context(), engine.RestoreIn{
+				Repo: repo, ID: it.SnapshotID, Target: dest,
+			}); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			out.Restored = append(out.Restored, it.ID)
 			continue
 		}
 		if !it.Restorable || it.SnapshotID == "" {
@@ -427,13 +453,9 @@ func (s *Server) runBackup(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := len(results) - 1; i >= 0; i-- {
 			res := results[i]
-			overlay, ok := cfg.SatchelNamed(res.Satchel)
-			if !ok {
-				overlay = cfg.House()
-			}
 			sites := 1
-			if len(overlay.Remotes) > 0 {
-				sites = 1 + len(overlay.Remotes)
+			if len(cfg.Remotes) > 0 {
+				sites = 2
 			}
 			bag := res.Bag(cfg.Engine, sites)
 			s.Bags = append([]pipeline.Bag{bag}, s.Bags...)
@@ -441,7 +463,7 @@ func (s *Server) runBackup(w http.ResponseWriter, r *http.Request) {
 		if len(s.Bags) > 50 {
 			s.Bags = s.Bags[:50]
 		}
-		saveBags(s.DataDir, s.Bags)
+		_ = pipeline.SaveBags(s.DataDir, s.Bags)
 		s.mu.Unlock()
 		_ = pipeline.Stamp(s.DataDir, "last-backup")
 	}()
@@ -454,25 +476,22 @@ func (s *Server) runPackCopy(w http.ResponseWriter, r *http.Request) {
 	eng := s.Eng
 	s.mu.Unlock()
 	var last engine.PackCopyResult
-	for _, sat := range cfg.AllSatchels() {
-		sub := sat.Apply(cfg)
-		repo := sub.Repo()
-		for _, rem := range sub.Remotes {
-			dest, err := rem.ObjectDest()
-			if err != nil {
-				http.Error(w, err.Error(), 500)
-				return
-			}
-			pc, err := eng.PackCopy(r.Context(), engine.PackCopyIn{
-				Repo: repo,
-				Dest: dest,
-			})
-			if err != nil {
-				http.Error(w, err.Error(), 500)
-				return
-			}
-			last = pc
+	repo := cfg.Repo()
+	for _, rem := range cfg.Remotes {
+		dest, err := rem.ObjectDest()
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
 		}
+		pc, err := eng.PackCopy(r.Context(), engine.PackCopyIn{
+			Repo: repo,
+			Dest: dest,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		last = pc
 	}
 	writeJSON(w, last)
 }
@@ -546,27 +565,11 @@ func mergeFile(base, patch config.File, raw []byte) config.File {
 	return base
 }
 
-func saveBags(dir string, bags []pipeline.Bag) {
-	if dir == "" {
-		return
+func (s *Server) openStore(rem config.Remote) (s3.ObjectStore, error) {
+	if s.OpenStore != nil {
+		return s.OpenStore(rem)
 	}
-	b, err := json.MarshalIndent(bags, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(filepath.Join(dir, "bags.json"), b, 0o600)
-}
-
-func LoadBags(dir string) []pipeline.Bag {
-	b, err := os.ReadFile(filepath.Join(dir, "bags.json"))
-	if err != nil {
-		return nil
-	}
-	var bags []pipeline.Bag
-	if json.Unmarshal(b, &bags) != nil {
-		return nil
-	}
-	return bags
+	return pipeline.OpenStore(rem)
 }
 
 func LoadOrCreatePassword(dataDir, envVal string) (string, bool, error) {

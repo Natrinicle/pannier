@@ -96,7 +96,7 @@ func main() {
 		Password: pw,
 		Eng:      eng,
 		Web:      web.FS,
-		Bags:     server.LoadBags(dir),
+		Bags:     pipeline.LoadBags(dir),
 	}
 	hs := &http.Server{
 		Addr:              cfg.Listen,
@@ -112,20 +112,31 @@ func runOneshot(kind string, cfg config.File, eng engine.Engine) error {
 	switch kind {
 	case "backup":
 		pipe := pipeline.Pipeline{Cfg: cfg, Eng: eng, Logf: log.Printf}
-		_, err := pipe.BackupAll(ctx)
-		return err
+		results, err := pipe.BackupAll(ctx)
+		if err != nil {
+			return err
+		}
+		bags := pipeline.LoadBags(cfg.DataDir)
+		for i := len(results) - 1; i >= 0; i-- {
+			sites := 1
+			if len(cfg.Remotes) > 0 {
+				sites = 2
+			}
+			bags = append([]pipeline.Bag{results[i].Bag(cfg.Engine, sites)}, bags...)
+		}
+		if len(bags) > 50 {
+			bags = bags[:50]
+		}
+		return pipeline.SaveBags(cfg.DataDir, bags)
 	case "packcopy":
-		for _, s := range cfg.AllSatchels() {
-			sub := s.Apply(cfg)
-			repo := sub.Repo()
-			for _, rem := range sub.Remotes {
-				dest, err := rem.ObjectDest()
-				if err != nil {
-					return fmt.Errorf("pack-copy %s/%s creds: %w", s.Name, rem.Name, err)
-				}
-				if _, err := eng.PackCopy(ctx, engine.PackCopyIn{Repo: repo, Dest: dest}); err != nil {
-					return fmt.Errorf("pack-copy %s/%s: %w", s.Name, rem.Name, err)
-				}
+		repo := cfg.Repo()
+		for _, rem := range cfg.Remotes {
+			dest, err := rem.ObjectDest()
+			if err != nil {
+				return fmt.Errorf("pack-copy %s creds: %w", rem.Name, err)
+			}
+			if _, err := eng.PackCopy(ctx, engine.PackCopyIn{Repo: repo, Dest: dest}); err != nil {
+				return fmt.Errorf("pack-copy %s: %w", rem.Name, err)
 			}
 		}
 		return nil
